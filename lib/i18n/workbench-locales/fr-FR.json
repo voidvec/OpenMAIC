@@ -22,7 +22,8 @@
     "waiting": "Traitement en cours",
     "emptyTitle": "Commencez une conversation",
     "emptyHint": "Décrivez la modification voulue, ou utilisez @ pour désigner une classe",
-    "copyReply": "Copy Agent reply"
+    "copyReply": "Copier la réponse",
+    "copied": "Copié"
   },
   "question": {
     "waiting": "En attente de votre réponse",
@@ -137,7 +138,13 @@
     "steerQueued": "L'agent répondra après avoir terminé l'étape en cours",
     "runFailed": "Cette création a échoué",
     "retryHint": "Envoyez un autre message pour réessayer",
-    "contextLengthLimit": "Cette conversation a atteint sa longueur maximale. Démarrez une nouvelle discussion pour continuer.",
+    "retryOrNewChatHint": "Envoyez un autre message pour réessayer, ou commencez une nouvelle discussion si l'échec persiste",
+    "contextCompacted": "Les messages précédents ont été résumés pour poursuivre cette conversation",
+    "contextCompactedMeta": "Contexte : {{messagesBefore}} → {{messagesAfter}} messages · environ {{tokensBefore}} → {{tokensAfter}} jetons",
+    "contextSummaryFailed": "Cette conversation a atteint la limite de contexte et le résumé des messages précédents a échoué ; ce tour a été arrêté",
+    "contextStillTooLarge": "Cette conversation est trop longue pour la limite de contexte du modèle",
+    "contextNoBoundary": "Un seul message ou une seule pièce jointe dépasse la limite de contexte du modèle",
+    "shortenOrNewChatHint": "Raccourcissez le message ou les pièces jointes, ou commencez une nouvelle discussion",
     "contextBudgetInvalid": "Le budget de contexte du modèle actuel est mal configuré. Ce tour a été arrêté.",
     "stopped": "Cette création a été arrêtée",
     "workerInterrupted": "Interrompu par un redémarrage du worker. Cet appel n'a produit aucun résultat ; l'agent le relancera si nécessaire.",
@@ -228,7 +235,12 @@
       "createMaterialFolder": "Créer un dossier dans la base de connaissances",
       "renameMaterialFolder": "Renommer un dossier de la base de connaissances",
       "moveMaterials": "Déplacer des documents",
-      "renameMaterial": "Renommer le document"
+      "renameMaterial": "Renommer le document",
+      "cueUser": "Suggest replies",
+      "openBoard": "Open the whiteboard",
+      "closeBoard": "Put the whiteboard away",
+      "pointAtCode": "Point at code",
+      "pointAtPreview": "Point at the app"
     },
     "chip": {
       "seconds": "{{count}} s",

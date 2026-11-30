@@ -5,7 +5,8 @@
  * self-contained pages ready for the pure video compiler and byte collector.
  */
 import type { Scene } from '@/lib/types/stage';
-import { inlineHtmlAssets, type FetchAsset } from '@/lib/export/inline-assets';
+import { createAssetFetcher, inlineHtmlAssets, type FetchAsset } from '@/lib/export/inline-assets';
+import { sha256BytesHex } from '@/lib/legacy-browser-import/digest';
 import { injectIntoDocumentHead } from '@/lib/utils/html-document';
 import { patchHtmlForIframe } from '@/lib/utils/iframe';
 import type { InteractiveHtmlMeta, InteractiveHtmlSource } from '@/lib/video-export/deps';
@@ -16,16 +17,15 @@ import {
   INTERACTIVE_DIALOG_MIN_FRAME_AREA,
   INTERACTIVE_DIALOG_SELECTOR,
   INTERACTIVE_DIALOG_SETTLE_MS,
-  INTERACTIVE_FRAME_FLUSH_COUNT,
-  INTERACTIVE_FRAME_FLUSH_MS,
-  INTERACTIVE_FRAME_INTERVAL_MS,
   INTERACTIVE_FRAME_POLL_MS,
   INTERACTIVE_READY_TIMEOUT_MS,
   INTERACTIVE_SETTLE_MS,
   INTERACTIVE_STATIC_MESSAGE_FLAG,
 } from '@/lib/video-export/interactive-static';
+import { MAX_VIDEO_CAPTURE_ASSET_BYTES, prepareCaptureAssets } from './prepare-capture-assets';
 
-const DEFAULT_MAX_HTML_BYTES = 32 * 1024 * 1024;
+// Pyodide 0.26 with NumPy needs about 33 MiB after base64 encoding.
+const DEFAULT_MAX_HTML_BYTES = 40 * 1024 * 1024;
 
 export interface PreparedInteractiveHtmlSet extends InteractiveHtmlSource {
   /** Exact packaged HTML for an owning asset-plan entry. */
@@ -39,19 +39,16 @@ export interface PrepareInteractiveHtmlOptions {
   maxHtmlBytes?: number;
 }
 
-function staticCaptureInjection(): string {
+function staticCaptureInjection(offlineAssets: ReadonlyArray<[string, string]>): string {
   const flag = JSON.stringify(INTERACTIVE_STATIC_MESSAGE_FLAG);
   const settleMs = INTERACTIVE_SETTLE_MS;
-  const frameIntervalMs = INTERACTIVE_FRAME_INTERVAL_MS;
-  const frameFlushCount = INTERACTIVE_FRAME_FLUSH_COUNT;
-  const frameFlushMs = INTERACTIVE_FRAME_FLUSH_MS;
-  const framePollMs = INTERACTIVE_FRAME_POLL_MS;
   const dialogSelector = JSON.stringify(INTERACTIVE_DIALOG_SELECTOR);
   const dialogMaxRounds = INTERACTIVE_DIALOG_MAX_ROUNDS;
   const dialogSettleMs = INTERACTIVE_DIALOG_SETTLE_MS;
   const dialogBudgetMs = INTERACTIVE_DIALOG_BUDGET_MS;
   const dialogCoverage = INTERACTIVE_DIALOG_COVERAGE;
   const dialogMinFrameArea = INTERACTIVE_DIALOG_MIN_FRAME_AREA;
+  const framePollMs = INTERACTIVE_FRAME_POLL_MS;
   const internalTimeoutMs = Math.max(1_000, INTERACTIVE_READY_TIMEOUT_MS - 1_000);
   return `
 <meta data-openmaic-static-csp http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
@@ -59,102 +56,140 @@ function staticCaptureInjection(): string {
 (function () {
   var FLAG = ${flag};
   var frozen = false;
-  var timeouts = new Set();
-  var intervals = new Set();
+  var capturing = false;
+  var timerId = 0;
+  var frameId = 0;
+  var pumpTimer;
+  var sceneTime = 0;
+  var frameOrigin = 0;
+  var nextFrameAt = Infinity;
+  var frameStartAt = 0;
+  var frameNumber = 0;
+  var drawingUntimedFrame = false;
+  var timers = new Map();
+  var rafs = new Map();
+  var runtimes = new Set();
+  var blockingRuntimes = 0;
+  var browserTasks = new Set();
+  var runtimeRevision = 0;
+  var animations = new Map();
   var nativeSetTimeout = window.setTimeout.bind(window);
   var nativeClearTimeout = window.clearTimeout.bind(window);
-  var nativeSetInterval = window.setInterval.bind(window);
-  var nativeClearInterval = window.clearInterval.bind(window);
-
-  function disabledWorker() { throw new Error('interactive-worker-disabled'); }
-  try { window.Worker = disabledWorker; } catch (_) {}
-  try { window.SharedWorker = disabledWorker; } catch (_) {}
-
-  function post(kind, code, message) {
-    try {
-      var payload = {
-        kind: kind,
-        code: code,
-        message: String(message || '').slice(0, 1200)
-      };
-      payload[FLAG] = true;
-      window.parent.postMessage(payload, '*');
-    } catch (_) {}
+  var browserNow = Performance.prototype.now.bind(performance);
+  function captureNow() { return frozen ? frameOrigin + sceneTime : browserNow(); }
+  var taskChannel = new MessageChannel();
+  var taskWaiters = [];
+  taskChannel.port1.onmessage = function () { taskWaiters.shift()(); };
+  function yieldToBrowser() {
+    return new Promise(function (resolve) { taskWaiters.push(resolve); taskChannel.port2.postMessage(null); });
   }
+  Object.defineProperty(performance, 'now', { configurable: true, value: captureNow });
 
-  window.setTimeout = function (fn, delay) {
-    if (frozen) return 0;
-    var args = Array.prototype.slice.call(arguments, 2);
-    var id = nativeSetTimeout(function () {
-      timeouts.delete(id);
-      if (!frozen) {
-        if (typeof fn === 'function') fn.apply(window, args);
-        else Function(String(fn))();
-      }
-    }, delay);
-    timeouts.add(id);
-    return id;
+  // The producer installs an epoch-zero clock in every served HTML document.
+  // Keep a wall-clock origin for authored dates while driving seeks locally.
+  var OriginalDate = window.Date;
+  var epoch = performance.timeOrigin;
+  function CaptureDate() {
+    if (!new.target) return new OriginalDate(CaptureDate.now()).toString();
+    var args = arguments.length ? Array.from(arguments) : [CaptureDate.now()];
+    return Object.setPrototypeOf(Reflect.construct(OriginalDate, args), new.target.prototype);
+  }
+  CaptureDate.prototype = OriginalDate.prototype;
+  Object.setPrototypeOf(CaptureDate, OriginalDate);
+  CaptureDate.now = function () { return Math.floor(epoch + captureNow()); };
+  window.Date = CaptureDate;
+${
+  offlineAssets.length > 0
+    ? `
+  var offlineAssets = new Map(${JSON.stringify(offlineAssets).replace(/</g, '\\u003c')});
+  window.__openmaicOfflineAsset = function (url) {
+    var key = new URL(url).href;
+    if (!offlineAssets.has(key)) throw new Error('Undeclared offline asset: ' + key);
+    return offlineAssets.get(key);
   };
-  window.clearTimeout = function (id) { timeouts.delete(id); nativeClearTimeout(id); };
-  window.setInterval = function (fn, delay) {
-    if (frozen) return 0;
-    var args = Array.prototype.slice.call(arguments, 2);
-    var id = nativeSetInterval(function () {
-      if (!frozen) {
-        if (typeof fn === 'function') fn.apply(window, args);
-        else Function(String(fn))();
-      }
-    }, delay);
-    intervals.add(id);
-    return id;
+  window.__openmaicFetchOfflineAsset = async function (url) {
+    var data = window.__openmaicOfflineAsset(url);
+    var comma = data.indexOf(',');
+    var mime = data.slice(5, comma - ';base64'.length);
+    var body = Uint8Array.from(atob(data.slice(comma + 1)), function (char) { return char.charCodeAt(0); });
+    return new Response(body, { headers: { 'Content-Type': mime } });
   };
-  window.clearInterval = function (id) { intervals.delete(id); nativeClearInterval(id); };
+`
+    : ''
+}
 
-  // Frame clock. Export capture runs Chromium with --enable-begin-frame-control
-  // and --deterministic-mode, so the compositor advances only when the capture
-  // loop asks for a frame — and it does not ask while it waits for every scene
-  // to report ready. A page that paints from requestAnimationFrame therefore
-  // gets no callback at all during that wait, and its canvas stays blank for the
-  // whole scene. Drive those callbacks from a timer instead: canvas drawing is
-  // synchronous, so the pixels are final before the capture loop takes its
-  // first screenshot.
-  var frameQueue = [];
-  var frameTimer = 0;
-  var frameTicks = 0;
-  var frameRequests = 0;
-  var frameId = 0;
-  var frameNow = window.performance && window.performance.now ? window.performance.now() : 0;
-
-  function drainFrameQueue() {
-    frameTimer = 0;
-    if (frozen) return;
-    var batch = frameQueue;
-    frameQueue = [];
-    frameNow += ${frameIntervalMs};
-    for (var i = 0; i < batch.length; i += 1) {
-      if (frozen) return;
-      try { batch[i].callback(frameNow); } catch (_) {}
+  // Hyperframes can pause native rAF before it discovers the timeline.
+  // A task-based pump lets even a multi-frame startup finish first.
+  async function drawFrame(time, includeUntimedFrames, skipTimedThrough) {
+    for (var id of Array.from(rafs.keys())) {
+      var frame = rafs.get(id);
+      if (!frame || (!frame.timed && !includeUntimedFrames)) continue;
+      if (frame.timed && id <= skipTimedThrough) continue;
+      rafs.delete(id);
+      drawingUntimedFrame = !frame.timed;
+      try { frame.callback(time); } catch (error) { window.reportError(error); }
+      // Keep frames requeued from this callback's microtasks in the same mode.
+      if (frozen && drawingUntimedFrame) await yieldToBrowser();
+      drawingUntimedFrame = false;
     }
-    frameTicks += 1;
-    if (frameQueue.length > 0) scheduleFrame();
   }
 
-  function scheduleFrame() {
-    if (frameTimer || frozen) return;
-    frameTimer = nativeSetTimeout(drainFrameQueue, ${frameIntervalMs});
+  function pumpFrames() {
+    if (!frozen && pumpTimer === undefined && rafs.size) {
+      pumpTimer = nativeSetTimeout(async function () {
+        pumpTimer = undefined;
+        await drawFrame(browserNow(), true, 0);
+        pumpFrames();
+      }, 16);
+    }
   }
 
-  window.requestAnimationFrame = function (fn) {
-    if (frozen || typeof fn !== 'function') return 0;
-    frameRequests += 1;
-    frameId += 1;
-    frameQueue.push({ id: frameId, callback: fn });
-    scheduleFrame();
-    return frameId;
+  window.__openmaicWaitForStaticRuntime = function (ready, options) {
+    var result = Promise.resolve(ready);
+    runtimeRevision++;
+    var settled = result.then(function () {}, function () {});
+    var blocking = options && options.blockCapture === true;
+    if (blocking) blockingRuntimes++;
+    runtimes.add(settled);
+    settled.then(function () {
+      runtimes.delete(settled);
+      if (blocking) blockingRuntimes--;
+    });
+    return result.then(function (value) { return value; });
   };
-  window.cancelAnimationFrame = function (id) {
-    frameQueue = frameQueue.filter(function (entry) { return entry.id !== id; });
-  };
+
+  // Track delivery of native scheduled tasks while a registered runtime is
+  // settling. Their callbacks may in turn wait for the scene clock.
+  if (window.scheduler && typeof window.scheduler.postTask === 'function') {
+    var nativePostTask = window.scheduler.postTask.bind(window.scheduler);
+    window.scheduler.postTask = function (callback, options) {
+      if (!frozen || typeof callback !== 'function') return nativePostTask(callback, options);
+      var key = {};
+      var done = function () { browserTasks.delete(key); };
+      var task = nativePostTask(function () { done(); return callback(); }, options);
+      browserTasks.add(key);
+      return task.finally(done);
+    };
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) { nativeSetTimeout(resolve, ms); });
+  }
+
+  async function settleStartup(legacyChecks) {
+    await waitForVisualAssets();
+    for (;;) {
+      var revision = runtimeRevision;
+      await Promise.all(Array.from(runtimes));
+      await sleep(${settleMs});
+      // A resource loaded during settling can itself register a draw.
+      await waitForVisualAssets();
+      if (revision !== runtimeRevision) continue;
+      // Older pages get a bounded grace period for one-shot startup timers.
+      if (legacyChecks-- > 0 && Array.from(timers.values()).some(function (timer) { return !timer.repeat; })) continue;
+      return;
+    }
+  }
 
   // Dialog clearing. Scenes commonly open on a rules card that covers the very
   // board they are about, and freezing there hands the viewer a dialog for the
@@ -264,8 +299,77 @@ function staticCaptureInjection(): string {
     return Promise.resolve().then(next);
   }
 
+  function disabledWorker() { throw new Error('interactive-worker-disabled'); }
+  try { window.Worker = disabledWorker; } catch (_) {}
+  try { window.SharedWorker = disabledWorker; } catch (_) {}
+
+  function post(kind, code, message, requestId, needsTime) {
+    var payload = {
+      kind: kind,
+      code: code,
+      message: String(message || '').slice(0, 1200),
+      requestId: requestId,
+      needsTime: needsTime
+    };
+    payload[FLAG] = true;
+    window.parent.postMessage(payload, '*');
+  }
+
+  window.addEventListener('securitypolicyviolation', function (event) {
+    // fetch/XHR report a rejected request to the widget. Its fallback can
+    // still draw successfully. Unhandled errors go through the error bridge.
+    if (event.effectiveDirective === 'connect-src') return;
+    post('failure', 'interactive-runtime-failure',
+      'Offline capture blocked ' + event.effectiveDirective + ': ' + event.blockedURI);
+  });
+
+  function setTimer(fn, delay, args, repeat) {
+    if (frozen && !capturing && !runtimes.size) return 0;
+    var id = ++timerId;
+    var ms = Math.max(repeat ? 16 : 0, Number(delay) || 0);
+    var timer = {
+      at: sceneTime + ms,
+      repeat: repeat ? ms : 0,
+      callback: function () {
+        if (typeof fn === 'function') fn.apply(window, args);
+        else Function(String(fn))();
+      }
+    };
+    function runStartupTimer() {
+      if (timer.repeat) timer.handle = nativeSetTimeout(runStartupTimer, ms);
+      else timers.delete(id);
+      timer.callback();
+    }
+    if (!frozen) timer.handle = nativeSetTimeout(runStartupTimer, ms);
+    timers.set(id, timer);
+    return id;
+  }
+  window.setTimeout = function (fn, delay) {
+    return setTimer(fn, delay, Array.prototype.slice.call(arguments, 2), false);
+  };
+  window.setInterval = function (fn, delay) {
+    return setTimer(fn, delay, Array.prototype.slice.call(arguments, 2), true);
+  };
+  window.clearTimeout = window.clearInterval = function (id) {
+    var timer = timers.get(Number(id));
+    if (!timer) return;
+    nativeClearTimeout(timer.handle);
+    timers.delete(Number(id));
+  };
+  window.requestAnimationFrame = function (fn) {
+    if (typeof fn !== 'function') throw new TypeError('Animation frame callback must be a function');
+    if (frozen && !capturing && !runtimes.size) return 0;
+    var id = ++frameId;
+    rafs.set(id, { callback: fn, timed: frozen && !drawingUntimedFrame });
+    pumpFrames();
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) { rafs.delete(Number(id)); };
+
   function waitForImages() {
     return Promise.all(Array.from(document.images || []).map(function (img) {
+      if (!img.currentSrc && !img.getAttribute('src') && !img.getAttribute('srcset')) return Promise.resolve();
+      if (img.loading === 'lazy') img.loading = 'eager';
       if (img.complete) {
         if ((img.currentSrc || img.src || img.getAttribute('srcset')) && img.naturalWidth === 0)
           return Promise.reject(new Error('interactive-image-load-failure'));
@@ -285,7 +389,9 @@ function staticCaptureInjection(): string {
   function waitForVideos() {
     return Promise.all(Array.from(document.querySelectorAll('video')).map(function (video) {
       if (!video.currentSrc && !video.getAttribute('src') && !video.querySelector('source')) return Promise.resolve();
+      if (video.error) return Promise.reject(new Error('interactive-video-load-failure'));
       if (video.readyState >= 2) return Promise.resolve();
+      video.preload = 'auto';
       return new Promise(function (resolve, reject) {
         video.addEventListener('loadeddata', resolve, { once: true });
         video.addEventListener(
@@ -297,42 +403,161 @@ function staticCaptureInjection(): string {
     }));
   }
 
-  function freeze() {
-    if (frozen) return;
-    frozen = true;
-    timeouts.forEach(nativeClearTimeout); timeouts.clear();
-    intervals.forEach(nativeClearInterval); intervals.clear();
-    if (frameTimer) nativeClearTimeout(frameTimer);
-    frameTimer = 0;
-    frameQueue = [];
-    try { document.getAnimations().forEach(function (animation) { animation.pause(); }); } catch (_) {}
+  function waitForVisualAssets() {
+    return Promise.all([waitForImages(), waitForVideos(), document.fonts && document.fonts.ready]);
+  }
+
+  function pauseVisuals() {
     Array.from(document.querySelectorAll('video,audio')).forEach(function (media) {
       try { media.pause(); } catch (_) {}
     });
+    var active = new Set(document.getAnimations());
+    animations.forEach(function (_, animation) {
+      if (!active.has(animation)) animations.delete(animation);
+    });
+    active.forEach(function (animation) {
+      if (!animations.has(animation)) animations.set(animation, frozen && capturing ? sceneTime : null);
+      if (animation.playState === 'running' || animation.pending) animation.pause();
+      var start = animations.get(animation);
+      if (start !== null) animation.currentTime = sceneTime - start;
+    });
+  }
+
+  function freeze() {
+    if (frozen) return;
+    frozen = true;
+    frameOrigin = Math.ceil(browserNow());
+    nativeClearTimeout(pumpTimer);
+    timers.forEach(function (timer) { nativeClearTimeout(timer.handle); });
+    timers.clear();
     var style = document.createElement('style');
     style.setAttribute('data-openmaic-static-frozen', '');
     style.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important;caret-color:transparent!important}';
     (document.head || document.documentElement).appendChild(style);
+    pauseVisuals();
     document.documentElement.setAttribute('data-openmaic-static-state', 'frozen');
   }
 
-  window.__openmaicFreezeInteractive = freeze;
+  // Timers created by teaching actions (e.g. temporary highlights) use the
+  // scene clock, so they expire consistently in direct and sequential seeks.
+  function nextTimer() {
+    var next;
+    timers.forEach(function (timer, id) {
+      if (!next || timer.at < next.timer.at) next = { timer: timer, id: id };
+    });
+    return next;
+  }
+
+  async function runDueTimers(remaining) {
+    var next;
+    while ((next = nextTimer()) && next.timer.at <= sceneTime) {
+      if (--remaining < 0) throw new Error('interactive-action-timer-limit');
+      var timer = next.timer;
+      if (timer.repeat) timer.at += timer.repeat;
+      else timers.delete(next.id);
+      timer.callback();
+      // Native timer callbacks run as separate tasks, each followed by a
+      // microtask checkpoint before the next callback observes its state.
+      await yieldToBrowser();
+    }
+    return remaining;
+  }
+
+  function scheduleNextFrame() {
+    if (!Array.from(rafs.values()).some(function (frame) { return frame.timed; })) {
+      nextFrameAt = Infinity;
+      return;
+    }
+    if (nextFrameAt === Infinity) {
+      frameStartAt = sceneTime;
+      frameNumber = 0;
+    }
+    // Derive each tick from its origin to avoid accumulated floating-point
+    // error delaying callbacks that check an exact elapsed time.
+    if (nextFrameAt === Infinity || nextFrameAt <= sceneTime) {
+      nextFrameAt = frameStartAt + (++frameNumber * 1000) / 60;
+    }
+  }
+
+  async function settleChange(immediateFrames, includeUntimedFrames, skipTimedThrough) {
+    var remaining = 2000;
+    for (;;) {
+      remaining = await runDueTimers(remaining);
+      if (immediateFrames > 0 && rafs.size) {
+        await drawFrame(frameOrigin + sceneTime, includeUntimedFrames, skipTimedThrough);
+        immediateFrames--;
+        // Render loops queued before freezing may need more passes to show the
+        // change. Frames the change requested continue on the scene clock.
+        skipTimedThrough = Infinity;
+      }
+      await waitForVisualAssets();
+      var timer = nextTimer();
+      if ((timer && timer.timer.at <= sceneTime) || (immediateFrames > 0 && rafs.size)) continue;
+      scheduleNextFrame();
+      // A pending promise can depend on a future timeline task. Capture the
+      // current state and let the next seek run it when its time arrives.
+      if (!runtimes.size) break;
+      if (!blockingRuntimes && !browserTasks.size && (timer || nextFrameAt !== Infinity)) break;
+      await sleep(16);
+    }
+    pauseVisuals();
+  }
+
+  async function advance(time) {
+    for (var count = 0; ; count++) {
+      var timer = nextTimer();
+      var next = Math.min(nextFrameAt, timer ? timer.timer.at : Infinity);
+      if (next > time) break;
+      sceneTime = next;
+      await settleChange(next === nextFrameAt ? 1 : 0, false, 0);
+      // A renderer can start in the middle of a scene with many due tasks.
+      if (count % 64 === 63) await sleep(0);
+    }
+    sceneTime = time;
+    pauseVisuals();
+  }
+
+  window.addEventListener('message', async function (event) {
+    var data = event.data;
+    if (event.source !== window.parent || !data || data[FLAG] !== true || data.kind !== 'seek' || !frozen || capturing) return;
+    capturing = true;
+    try {
+      for (var action of data.actions) {
+        await advance(action.at);
+        var priorFrameId = frameId;
+        window.dispatchEvent(new MessageEvent('message', { data: action.message, source: event.source, origin: event.origin }));
+        await settleChange(3, true, priorFrameId);
+      }
+      await advance(data.time);
+      await sleep(0);
+      var hasAnimation = Array.from(animations).some(function (entry) {
+        var animation = entry[0];
+        return entry[1] !== null && animation.effect && animation.currentTime < animation.effect.getComputedTiming().endTime;
+      });
+      post('sought', undefined, undefined, data.requestId,
+        timers.size > 0 || runtimes.size > 0 || nextFrameAt !== Infinity || hasAnimation);
+    } catch (error) {
+      post('failure', 'interactive-runtime-failure', error && error.message || error);
+    } finally {
+      capturing = false;
+    }
+  });
+
   window.addEventListener('load', function () {
-    var fonts = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
-    var readiness = Promise.all([fonts, waitForImages(), waitForVideos()]);
+    var readiness = settleStartup(3);
     var deadlineTimer;
     var deadline = new Promise(function (_, reject) {
       deadlineTimer = nativeSetTimeout(function () { reject(new Error('interactive-readiness-timeout')); }, ${internalTimeoutMs});
     });
     Promise.race([readiness, deadline])
-      .then(function () {
-        nativeClearTimeout(deadlineTimer);
-        return new Promise(function (resolve) { nativeSetTimeout(resolve, ${settleMs}); });
-      })
       // Clearing is best effort: a page whose overlay markup defeats the
       // heuristic still has to render, so a failure here must not turn a good
-      // scene into the fallback placeholder.
-      .then(function () { return clearDialogs().catch(function () { return []; }); })
+      // scene into the fallback placeholder. It runs before the freeze so the
+      // page's own dismissal transition can still settle.
+      .then(function () {
+        nativeClearTimeout(deadlineTimer);
+        return clearDialogs().catch(function () { return []; });
+      })
       .then(function (cleared) {
         if (cleared && cleared.length > 0) {
           document.documentElement.setAttribute(
@@ -340,32 +565,9 @@ function staticCaptureInjection(): string {
             cleared.join(','),
           );
         }
-        // Paint boundary. A page that paints from requestAnimationFrame is
-        // mid-animation when its resources finish loading, and the freeze that
-        // follows would lock in a blank canvas for the whole scene. Let the
-        // frame clock above run a few frames first: it is timer-driven, so it
-        // advances even though the capture loop owns the compositor. The count
-        // is measured from here, not from page load, so frames spent before a
-        // dialog was cleared do not count toward the paint budget. A page that
-        // requests no frames paints synchronously and is let go after a short
-        // grace instead of waiting out the deadline.
-        return new Promise(function (resolve) {
-          var elapsed = 0;
-          var graceMs = ${framePollMs} * 10;
-          var baseTicks = frameTicks;
-          var baseRequests = frameRequests;
-          var poll = function () {
-            if (frameTicks - baseTicks >= ${frameFlushCount}) return resolve();
-            if (frameRequests === baseRequests && frameQueue.length === 0 && elapsed >= graceMs)
-              return resolve();
-            elapsed += ${framePollMs};
-            if (elapsed >= ${frameFlushMs}) return resolve();
-            nativeSetTimeout(poll, ${framePollMs});
-          };
-          nativeSetTimeout(poll, ${framePollMs});
-        });
+        freeze();
+        post('frozen', 'interactive-static-ready', 'ready');
       })
-      .then(function () { freeze(); post('frozen', 'interactive-static-ready', 'ready'); })
       .catch(function (error) {
         nativeClearTimeout(deadlineTimer);
         freeze();
@@ -382,12 +584,6 @@ function stripInvalidFontFallbacks(html: string): string {
     /url\(\s*about:invalid\s*\)(?:\s*format\(\s*["'][^"']+["']\s*\))?\s*,?/gi,
     '',
   );
-}
-
-async function sha256(value: string): Promise<string> {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 class PreparedInteractiveHtmlSetImpl implements PreparedInteractiveHtmlSet {
@@ -416,6 +612,8 @@ export async function prepareInteractiveHtmlScenes(
   const bySceneId = new Map<string, InteractiveHtmlMeta>();
   const byAssetId = new Map<string, string>();
   const maxBytes = options.maxHtmlBytes ?? DEFAULT_MAX_HTML_BYTES;
+  const fetcher =
+    options.fetcher ?? createAssetFetcher({ maxAssetBytes: MAX_VIDEO_CAPTURE_ASSET_BYTES });
 
   for (const scene of scenes) {
     if (scene.content.type !== 'interactive') continue;
@@ -431,12 +629,13 @@ export async function prepareInteractiveHtmlScenes(
     }
 
     try {
+      const capture = await prepareCaptureAssets(authored, fetcher, maxBytes);
       const {
         html: inlined,
         report,
         unresolved,
-      } = await inlineHtmlAssets(authored, {
-        fetcher: options.fetcher,
+      } = await inlineHtmlAssets(capture.html, {
+        fetcher,
         baseUrl: options.baseUrl,
         keepImportmapFallbacks: false,
       });
@@ -447,6 +646,7 @@ export async function prepareInteractiveHtmlScenes(
             .map((failure) => failure.url)
             .filter((url) => !/^about:invalid$/i.test(url)),
           ...unresolved,
+          ...capture.offline.unresolved,
         ]),
       ];
       if (residual.length > 0) {
@@ -459,11 +659,14 @@ export async function prepareInteractiveHtmlScenes(
         continue;
       }
 
-      const packaged = injectIntoDocumentHead(
-        patchHtmlForIframe(sanitized, undefined, { processed: true }),
-        staticCaptureInjection(),
+      const packaged = capture.embedRuntimes(
+        injectIntoDocumentHead(
+          patchHtmlForIframe(sanitized, undefined, { processed: true }),
+          staticCaptureInjection(capture.offline.assets),
+        ),
       );
-      const size = new TextEncoder().encode(packaged).byteLength;
+      const bytes = new TextEncoder().encode(packaged);
+      const size = bytes.byteLength;
       if (size > maxBytes) {
         bySceneId.set(scene.id, {
           id: assetId,
@@ -474,7 +677,7 @@ export async function prepareInteractiveHtmlScenes(
         continue;
       }
 
-      const contentHash = await sha256(packaged);
+      const contentHash = await sha256BytesHex(bytes);
       bySceneId.set(scene.id, { id: assetId, present: true, contentHash });
       byAssetId.set(assetId, packaged);
     } catch (error) {
@@ -488,10 +691,4 @@ export async function prepareInteractiveHtmlScenes(
   }
 
   return new PreparedInteractiveHtmlSetImpl(bySceneId, byAssetId);
-}
-
-declare global {
-  interface Window {
-    __openmaicFreezeInteractive?: () => void;
-  }
 }

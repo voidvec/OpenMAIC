@@ -22,9 +22,11 @@ import {
   getSlot,
   isSlotId,
   slotRefusesThinkingEffort,
+  type SlotCapability,
   type SlotId,
 } from '@/lib/config/model-slots';
 import { getProviderPreset } from '@/lib/config/provider-presets';
+import { deploymentAuthorizedModels } from './model-authorization';
 import { retiredPresetReason } from '@/lib/config/preset-ids';
 import { VALID_EFFORTS, VALID_LEVELS, VALID_MODES } from '@/lib/server/model-routes';
 
@@ -118,6 +120,17 @@ export const providerOptionsSchema = z.record(
 
 export type ProviderOptions = z.infer<typeof providerOptionsSchema>;
 
+const SLOT_CAPABILITIES = [
+  'chat',
+  'tts',
+  'asr',
+  'image',
+  'video',
+  'webSearch',
+  'webFetch',
+  'document',
+] as const satisfies readonly SlotCapability[];
+
 const providerVoicesSchema = z
   .array(
     z
@@ -150,6 +163,14 @@ export const providerSchema = z
     apiKey: z.string().min(1).optional(),
     baseUrl: z.url().optional(),
     models: z.array(z.string().trim().min(1)).min(1).optional(),
+    /**
+     * Context windows the configuration declares for chat models the built-in
+     * catalogue does not describe (or, for a preset that distrusts the
+     * catalogue, describes only by a name collision). Catalogue metadata still
+     * wins for a provider the catalogue covers. Applied by compaction and the
+     * context budget check, never sent on the wire.
+     */
+    modelContextWindows: z.record(z.string().trim().min(1), z.number().int().positive()).optional(),
     /** HTTP proxy for this provider's requests. */
     proxy: z.url().optional(),
     /** Multi-part credentials for vendors that do not use a single key. */
@@ -161,6 +182,12 @@ export const providerSchema = z
      */
     options: providerOptionsSchema.optional(),
     voices: providerVoicesSchema.optional(),
+    /**
+     * Capabilities of its preset the account behind the key does not have,
+     * as the plan's vendor reported when the key was saved (a token plan tier
+     * without video, for example). The provider does not offer them.
+     */
+    unsupportedCapabilities: z.array(z.enum(SLOT_CAPABILITIES)).min(1).optional(),
   })
   .strict();
 
@@ -374,6 +401,26 @@ function crossCheck(
     if (preset.requiresBaseUrl && !provider.baseUrl) {
       issues.push(`providers.${id}.baseUrl: preset "${preset.id}" needs a baseUrl`);
     }
+    const declared = provider.modelContextWindows;
+    if (declared && Object.keys(declared).length) {
+      const windowsAt = `providers.${id}.modelContextWindows`;
+      if (!preset.capabilities.chat) {
+        issues.push(`${windowsAt}: only chat providers support declared context windows`);
+      } else {
+        // A declared window applies to a model the provider serves: pinned in
+        // its model list or referenced from a chat slot. Anything else is
+        // configuration that can never take effect.
+        const served = new Set(deploymentAuthorizedModels(config, id, 'chat'));
+        for (const modelId of Object.keys(declared)) {
+          if (!served.has(modelId)) {
+            issues.push(
+              `${windowsAt}: ${shown(modelId, windowsAt)} is not a chat model this ` +
+                'provider serves; add it to models or reference it from a slot',
+            );
+          }
+        }
+      }
+    }
   }
 
   const covers = (ref: string, slot: SlotId, at: string) => {
@@ -398,6 +445,10 @@ function crossCheck(
     if (preset && !preset.capabilities[capability]) {
       issues.push(
         `${at}: provider ${shown(providerId, at)} (preset "${preset.id}") does not offer ${capability}`,
+      );
+    } else if (provider.unsupportedCapabilities?.includes(capability)) {
+      issues.push(
+        `${at}: provider ${shown(providerId, at)} does not offer ${capability} on its account's plan`,
       );
     }
   };
@@ -532,12 +583,15 @@ export function loadModelConfigFile(
 ): ModelConfigFile | null {
   const explicit = env.OPENMAIC_CONFIG?.trim();
   const file = path.resolve(cwd, explicit || DEFAULT_MODEL_CONFIG_FILE);
-  if (!fs.existsSync(file)) {
+  if (!fs.existsSync(/* turbopackIgnore: true */ file)) {
     if (explicit)
       throw new ModelConfigError(file, ['OPENMAIC_CONFIG points at a file that does not exist']);
     return null;
   }
-  return parseModelConfig(fs.readFileSync(file, 'utf-8'), { file, env });
+  return parseModelConfig(fs.readFileSync(/* turbopackIgnore: true */ file, 'utf-8'), {
+    file,
+    env,
+  });
 }
 
 /** Boot check: an invalid configuration file stops the server. */

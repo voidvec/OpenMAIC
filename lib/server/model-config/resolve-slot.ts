@@ -60,6 +60,8 @@ export type SlotSource = 'default' | 'workspace' | 'locked';
 export interface ModelConfigLayer {
   source: ConfigSource;
   config: ModelConfigFile;
+  /** Stored workspace revision, when this layer came from the settings database. */
+  revision?: number;
 }
 
 /** Where a model comes from: one declared provider and one of its models. */
@@ -87,6 +89,13 @@ export interface ResolvedModelTarget {
   customBaseUrl?: true;
   /** Absent: the provider's default model (never for chat). */
   modelId?: string;
+  /**
+   * The context window the configuration declared for this chat model
+   * (`modelContextWindows` on the provider). Catalogue metadata still wins for
+   * a provider the catalogue covers; a preset that distrusts the catalogue
+   * (`catalogue: false`) takes this over a name-colliding catalogue hit.
+   */
+  declaredContextWindow?: number;
 }
 
 export interface RequirementCheck {
@@ -218,7 +227,9 @@ function resolveTarget(
         : `${at}: the provider has an unknown preset`,
     );
   }
-  const target = preset.capabilities[capability];
+  const target = provider.unsupportedCapabilities?.includes(capability)
+    ? undefined
+    : preset.capabilities[capability];
   if (!target) {
     throw new SlotResolutionError(
       `${at}: the provider (preset "${preset.id}") does not offer ${capability}`,
@@ -266,6 +277,12 @@ function resolveTarget(
     // plan's), else the registry's, which the adapter applies.
     ...(effectiveModel !== undefined ? { modelId: effectiveModel } : {}),
     ...(preset.trustsModelCatalogue === false ? { catalogue: false as const } : {}),
+    ...(capability === 'chat' &&
+    effectiveModel !== undefined &&
+    provider.modelContextWindows !== undefined &&
+    Object.hasOwn(provider.modelContextWindows, effectiveModel)
+      ? { declaredContextWindow: provider.modelContextWindows[effectiveModel] }
+      : {}),
   };
 }
 

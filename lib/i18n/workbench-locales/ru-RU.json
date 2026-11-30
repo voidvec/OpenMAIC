@@ -22,7 +22,8 @@
     "waiting": "Обработка",
     "emptyTitle": "Начните новый разговор",
     "emptyHint": "Опишите нужное изменение или укажите класс через @",
-    "copyReply": "Copy Agent reply"
+    "copyReply": "Скопировать ответ",
+    "copied": "Скопировано"
   },
   "question": {
     "waiting": "Ожидает вашего ответа",
@@ -137,7 +138,13 @@
     "steerQueued": "Агент ответит, закончив текущий шаг",
     "runFailed": "Эта сборка завершилась ошибкой",
     "retryHint": "Отправьте ещё одно сообщение, чтобы повторить",
-    "contextLengthLimit": "Этот разговор достиг максимальной длины. Начните новый чат, чтобы продолжить.",
+    "retryOrNewChatHint": "Отправьте ещё одно сообщение, чтобы повторить попытку, или начните новый чат, если ошибка повторяется",
+    "contextCompacted": "Более ранние сообщения были сжаты в краткое содержание, чтобы продолжить диалог",
+    "contextCompactedMeta": "Контекст: {{messagesBefore}} → {{messagesAfter}} сообщений · примерно {{tokensBefore}} → {{tokensAfter}} токенов",
+    "contextSummaryFailed": "Диалог достиг лимита контекста, и сжать ранние сообщения в краткое содержание не удалось — этот запуск остановлен",
+    "contextStillTooLarge": "Этот диалог слишком велик для лимита контекста модели",
+    "contextNoBoundary": "Одно сообщение или вложение слишком велико для лимита контекста модели",
+    "shortenOrNewChatHint": "Сократите сообщение или вложения либо начните новый чат",
     "contextBudgetInvalid": "Бюджет контекста текущей модели настроен неверно. Этот ход остановлен.",
     "stopped": "Эта сборка остановлена",
     "workerInterrupted": "Прервано перезапуском воркера. Этот вызов не дал результата; агент повторит его при необходимости.",
@@ -228,7 +235,12 @@
       "createMaterialFolder": "Создать папку в базе знаний",
       "renameMaterialFolder": "Переименовать папку базы знаний",
       "moveMaterials": "Переместить материалы",
-      "renameMaterial": "Переименовать материал"
+      "renameMaterial": "Переименовать материал",
+      "cueUser": "Suggest replies",
+      "openBoard": "Open the whiteboard",
+      "closeBoard": "Put the whiteboard away",
+      "pointAtCode": "Point at code",
+      "pointAtPreview": "Point at the app"
     },
     "chip": {
       "seconds": "{{count}} с",

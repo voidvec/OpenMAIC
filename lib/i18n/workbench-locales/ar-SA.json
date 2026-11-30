@@ -22,7 +22,8 @@
     "waiting": "جارٍ المعالجة",
     "emptyTitle": "ابدأ محادثة جديدة",
     "emptyHint": "اشرح التغيير الذي تريده، أو حدّد فصلاً باستخدام @",
-    "copyReply": "Copy Agent reply"
+    "copyReply": "نسخ الرد",
+    "copied": "تم النسخ"
   },
   "question": {
     "waiting": "في انتظار إجابتك",
@@ -137,7 +138,13 @@
     "steerQueued": "سيجيبك الوكيل بعد إتمام الخطوة الحالية",
     "runFailed": "فشل هذا البناء",
     "retryHint": "أرسل رسالة أخرى لإعادة المحاولة",
-    "contextLengthLimit": "وصلت هذه المحادثة إلى الحد الأقصى لطولها. ابدأ محادثة جديدة للمتابعة.",
+    "retryOrNewChatHint": "أرسل رسالة أخرى لإعادة المحاولة، أو ابدأ محادثة جديدة إذا استمر الفشل",
+    "contextCompacted": "تم تلخيص الرسائل السابقة لمتابعة هذه المحادثة",
+    "contextCompactedMeta": "السياق: من {{messagesBefore}} إلى {{messagesAfter}} رسالة · من نحو {{tokensBefore}} إلى {{tokensAfter}} رمزًا",
+    "contextSummaryFailed": "وصلت هذه المحادثة إلى حد السياق وفشل تلخيص الرسائل السابقة، لذا أُوقفت هذه الجولة",
+    "contextStillTooLarge": "هذه المحادثة أطول من حد سياق النموذج",
+    "contextNoBoundary": "رسالة واحدة أو مرفق واحد أكبر من حد سياق النموذج",
+    "shortenOrNewChatHint": "اختصر الرسالة أو المرفقات، أو ابدأ محادثة جديدة",
     "contextBudgetInvalid": "ميزانية السياق للنموذج الحالي مُعدّة بشكل غير صحيح. تم إيقاف هذه الجولة.",
     "stopped": "تم إيقاف هذا البناء",
     "workerInterrupted": "انقطع بسبب إعادة تشغيل العامل. لم ينتج هذا النداء أي نتيجة؛ وسيعيده الوكيل عند الحاجة.",
@@ -228,7 +235,12 @@
       "createMaterialFolder": "إنشاء مجلد في قاعدة المعرفة",
       "renameMaterialFolder": "إعادة تسمية مجلد في قاعدة المعرفة",
       "moveMaterials": "نقل المواد",
-      "renameMaterial": "إعادة تسمية المادة"
+      "renameMaterial": "إعادة تسمية المادة",
+      "cueUser": "Suggest replies",
+      "openBoard": "Open the whiteboard",
+      "closeBoard": "Put the whiteboard away",
+      "pointAtCode": "Point at code",
+      "pointAtPreview": "Point at the app"
     },
     "chip": {
       "seconds": "{{count}} ثانية",
