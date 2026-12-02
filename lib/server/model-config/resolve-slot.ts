@@ -23,9 +23,9 @@ import type { ConfiguredTTSVoice } from '@/lib/audio/types';
 import { DEFAULT_WEB_FETCH_PROVIDER } from '@/lib/web-fetch/registry';
 import { officialRegionalEndpoint } from '@/lib/config/official-endpoints';
 import {
-  assertDeploymentModelAuthorized,
   deploymentDefaultModel,
-  usesServerCredentials,
+  ModelAuthorizationError,
+  providerModelAllowlist,
   selectsUpstreamModel,
 } from './model-authorization';
 import { getModelInfo } from '@/lib/ai/providers';
@@ -96,6 +96,12 @@ export interface ResolvedModelTarget {
    * (`catalogue: false`) takes this over a name-colliding catalogue hit.
    */
   declaredContextWindow?: number;
+  /**
+   * Opt-in vision flag the configuration declared for this chat model
+   * (`modelVision` or `{ id, vision }` on the provider). Catalogue metadata
+   * still wins when the catalogue knows the model; unknown stays unsupported.
+   */
+  declaredVision?: boolean;
 }
 
 export interface RequirementCheck {
@@ -238,18 +244,17 @@ function resolveTarget(
   const effectiveModel =
     modelId ?? target.defaultModel ?? deploymentDefaultModel(provider.preset, capability);
   if (
-    found.source === 'deployment' &&
     selectsUpstreamModel(provider.preset, capability) &&
     !providerOnly &&
-    usesServerCredentials(provider) &&
     (effectiveModel !== undefined || capability === 'chat')
   ) {
-    assertDeploymentModelAuthorized(
+    const allowed = providerModelAllowlist(
       layers.find((layer) => layer.source === 'deployment')?.config,
       providerId,
-      effectiveModel ?? '',
+      target.registryId,
       capability,
     );
+    if (allowed && !allowed.includes(effectiveModel ?? '')) throw new ModelAuthorizationError();
   }
   // A service whose official endpoint is per region (Azure Speech) names its
   // region with an endpoint of its own: one on the official host is the
@@ -282,6 +287,12 @@ function resolveTarget(
     provider.modelContextWindows !== undefined &&
     Object.hasOwn(provider.modelContextWindows, effectiveModel)
       ? { declaredContextWindow: provider.modelContextWindows[effectiveModel] }
+      : {}),
+    ...(capability === 'chat' &&
+    effectiveModel !== undefined &&
+    provider.modelVision !== undefined &&
+    Object.hasOwn(provider.modelVision, effectiveModel)
+      ? { declaredVision: provider.modelVision[effectiveModel] }
       : {}),
   };
 }

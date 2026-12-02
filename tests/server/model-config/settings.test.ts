@@ -106,6 +106,55 @@ it('repairs missing builtin references only outside the webFetch slot', async ()
 });
 
 describe('modelSettingsView', () => {
+  it('waits for account discovery before advertising image input support', () => {
+    deployment({
+      providers: {
+        personal: { preset: 'chatgpt-plan', models: ['listed'], modelVision: { listed: true } },
+      },
+    });
+    const model = modelSettingsView(null).providers[0].capabilities.chat!.models[0];
+    expect(model.id).toBe('listed');
+    expect(model.capabilities?.vision).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    'uses the deployment plan list and slot references with allowUserKeys=%s',
+    async (allowUserKeys) => {
+      deployment({
+        allowUserKeys,
+        providers: { personal: { preset: 'chatgpt-plan', models: ['listed'] } },
+        slots: { llm: { model: 'personal:primary', fallback: 'personal:backup' } },
+      });
+      const view = modelSettingsView(null);
+      expect(view.providers[0].capabilities.chat!.models.map(({ id }) => id)).toEqual([
+        'listed',
+        'primary',
+        'backup',
+      ]);
+      await expect(
+        applyModelSettingsChange(null, { kind: 'slots', set: { classroom: 'personal:other' } }),
+      ).rejects.toMatchObject({ code: 'PROVIDER_DISABLED' });
+    },
+  );
+
+  it('keeps a saved workspace plan within an operator declaration for the same account', async () => {
+    const workspace = {
+      providers: { mine: { preset: 'chatgpt-plan', models: ['listed', 'other'] } },
+    };
+    const stored = { config: workspace, revision: 1, unreadableSecrets: [] };
+    const rows = () =>
+      modelSettingsView(stored)
+        .providers.find(({ id }) => id === 'mine')!
+        .capabilities.chat!.models.map(({ id }) => id);
+    deployment({});
+    expect(rows()).toEqual(['listed', 'other']);
+    deployment({ providers: { personal: { preset: 'chatgpt-plan', models: ['listed'] } } });
+    expect(rows()).toEqual(['listed']);
+    await expect(
+      applyModelSettingsChange(workspace, { kind: 'slots', set: { classroom: 'mine:other' } }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_DISABLED' });
+  });
+
   it('offers only deployment slot models when the provider has no model list', async () => {
     const config: ModelConfigLayer['config'] = {
       providers: {
@@ -660,6 +709,70 @@ describe('applyModelSettingsChange', () => {
       modelContextWindows: null,
     });
     expect(config.providers?.mine).toEqual({ preset: 'openai', apiKey: 'sk-1' });
+  });
+
+  it('stores declared vision flags with the model list, pruned to it, and keeps catalogue precedence in view', async () => {
+    let config = await applyModelSettingsChange(null, {
+      kind: 'provider',
+      id: 'relay',
+      preset: 'openai-compatible',
+      apiKey: 'sk-1',
+      baseUrl: 'https://1.1.1.1/v1',
+      models: ['custom-vlm', 'custom-text'],
+      modelVision: { 'custom-vlm': true },
+    });
+    expect(config.providers?.relay.modelVision).toEqual({ 'custom-vlm': true });
+
+    const view = modelSettingsView({ config, revision: 1, unreadableSecrets: [] });
+    const relayView = view.providers.find((p) => p.id === 'relay')!;
+    expect(relayView.modelVision).toEqual({ 'custom-vlm': true });
+    expect(
+      relayView.capabilities.chat?.models.find((m) => m.id === 'custom-vlm')?.capabilities?.vision,
+    ).toBe(true);
+    expect(
+      relayView.capabilities.chat?.models.find((m) => m.id === 'custom-text')?.capabilities?.vision,
+    ).toBeUndefined();
+
+    // Dropping a model from the list prunes its vision flag.
+    config = await applyModelSettingsChange(config, {
+      kind: 'provider',
+      id: 'relay',
+      preset: 'openai-compatible',
+      models: ['custom-text'],
+    });
+    expect(config.providers?.relay.modelVision).toBeUndefined();
+
+    // A vision flag for a model not in the list is refused.
+    await expect(
+      applyModelSettingsChange(config, {
+        kind: 'provider',
+        id: 'relay',
+        preset: 'openai-compatible',
+        modelVision: { other: true },
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_PROVIDER',
+      message: expect.stringContaining("not in this provider's model list"),
+    });
+
+    // Catalogue vision: false still wins on a trusted provider in the view.
+    const trusted = await applyModelSettingsChange(null, {
+      kind: 'provider',
+      id: 'ac',
+      preset: 'atlascloud',
+      apiKey: 'sk-1',
+      models: ['deepseek-ai/deepseek-v4-pro'],
+      modelVision: { 'deepseek-ai/deepseek-v4-pro': true },
+    });
+    const trustedView = modelSettingsView({
+      config: trusted,
+      revision: 1,
+      unreadableSecrets: [],
+    }).providers.find((p) => p.id === 'ac')!;
+    expect(
+      trustedView.capabilities.chat?.models.find((m) => m.id === 'deepseek-ai/deepseek-v4-pro')
+        ?.capabilities?.vision,
+    ).toBe(false);
   });
 
   it('keeps workspace providers out of what only the deployment may set', async () => {
