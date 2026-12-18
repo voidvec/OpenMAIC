@@ -74,6 +74,8 @@ import {
   sentMaterialOf,
   type WorkbenchMaterial,
 } from '@/lib/workbench/session-store';
+import { useNewChatHost } from '@/lib/workbench/new-chat-host';
+import { useTourActive } from '@/lib/workbench/onboarding';
 import {
   AtSignButton,
   AttachButton,
@@ -114,6 +116,7 @@ import { type SeedCourseAsk, seedIsTitleOnlyChange } from '@/lib/workbench/draft
 import { pendingQuestion } from './chat/question-card-state';
 import { QuestionForm } from './chat/question-form';
 import { useQuestionHost } from '@/lib/workbench/question-host';
+import { composerAnswerFor, type QuestionAnswer } from '@/lib/workbench/question-answer';
 import { sessionScopedKey } from '@/lib/workbench/request-scope';
 import { composerTakeover } from './chat/question-form-state';
 import {
@@ -138,6 +141,7 @@ export function WorkbenchChat({
   onMaterialSeedConsumed,
   newConversation = 0,
   conversation,
+  onStartNewChat,
 }: {
   /**
    * Rendered inside the workspace's conversation pane, which supplies the
@@ -173,6 +177,12 @@ export function WorkbenchChat({
    * Without it, the composer's own owner is the fence.
    */
   conversation?: string | null;
+  /**
+   * The workspace's way out of a context-limit block, offered on the terminal
+   * notice (see `new-chat-host`). A ref-backed stable callback; this component
+   * only republishes it to the host store.
+   */
+  onStartNewChat?: () => void;
 }) {
   const { t } = useI18n();
   const sessionId = useWorkbenchStore((s) => s.sessionId);
@@ -192,13 +202,7 @@ export function WorkbenchChat({
    * or a stop then would reach that one, so the composer waits, draft kept.
    */
   const ownerAttached = conversation === undefined || conversation === composerOwnerId;
-  const canSend = ownerAttached && (sessionId !== null || draftConversation !== null);
-  const chat = useWorkbenchStore((s) => s.chat);
   const replaying = useWorkbenchStore((s) => s.replaying);
-  const status = useWorkbenchStore((s) => s.status);
-  const plan = useWorkbenchStore((s) => s.plan);
-  const panelOpen = useWorkbenchStore((s) => s.panelOpen);
-  const effectivePanelOpen = hosted ? adjacentPanelOpen : panelOpen;
   /**
    * Is this pane waiting for a conversation's log?
    *
@@ -211,6 +215,39 @@ export function WorkbenchChat({
    * store has attached to the id already present in workspace state.
    */
   const catchingUp = !draftConversation && (replaying || sessionId === null);
+  /**
+   * The conversation's history is too large even to be summarized: no resend
+   * can fit, so the composer stays closed with a placeholder that says why,
+   * and the way out is the notice's new-chat action.
+   */
+  const contextBlocked = useWorkbenchStore((s) => s.contextBlocked);
+  /**
+   * A blocked conversation must not take a message while its log is still
+   * replaying: the block is only known once the terminal `session_end` has been
+   * applied, so without this a reload would let one more message into a
+   * conversation that cannot continue.
+   */
+  const canSend =
+    ownerAttached &&
+    !catchingUp &&
+    !contextBlocked &&
+    (sessionId !== null || draftConversation !== null);
+  // Publish the terminal notice's way out (the context-limit block's new
+  // chat). `undefined` unpublishes: a hosted chat with no workspace behind it
+  // keeps the notice's explanation and simply offers no action.
+  useEffect(() => {
+    useNewChatHost.getState().setStart(onStartNewChat ?? null);
+    return () => {
+      if (useNewChatHost.getState().start === (onStartNewChat ?? null)) {
+        useNewChatHost.getState().setStart(null);
+      }
+    };
+  }, [onStartNewChat]);
+  const chat = useWorkbenchStore((s) => s.chat);
+  const status = useWorkbenchStore((s) => s.status);
+  const plan = useWorkbenchStore((s) => s.plan);
+  const panelOpen = useWorkbenchStore((s) => s.panelOpen);
+  const effectivePanelOpen = hosted ? adjacentPanelOpen : panelOpen;
   /**
    * Switching conversations rebuilds the attached fold from its event log. The
    * old implementation replaced the whole transcript with a blank, centred
@@ -404,6 +441,11 @@ export function WorkbenchChat({
   const dismissedQuestionKey =
     waiting && dismissedQuestion === questionMark(waiting.key) ? waiting.key : null;
   const composerRef = useRef<ComposerInputHandle | null>(null);
+  // While a guided tour is playing it owns the keyboard: the composer must not
+  // pull focus into itself behind the modal card (the Edit tour's last step
+  // reveals this pane, so the seeding below would otherwise steal the focus the
+  // card needs for Enter to finish the guide).
+  const tourActive = useTourActive();
   const [speechActive, setSpeechActive] = useState(false);
   const handleTranscription = useCallback((text: string) => {
     composerRef.current?.insertTranscription(text);
@@ -492,6 +534,8 @@ export function WorkbenchChat({
     if (newConversation === shownNewConversation.current) return;
     shownNewConversation.current = newConversation;
     leaveConversation();
+    // A tour is playing: its card owns the keyboard (see `tourActive` above).
+    if (tourActive) return;
     // A new chat is for typing: the box takes focus once it is on screen.
     return focusComposerWhenShown(composerRef, 'workbench-chat-composer');
     // Once per request; the helpers are read as they are then.
@@ -644,6 +688,8 @@ export function WorkbenchChat({
     setMentionDismissed(written.draft);
     setSlashDismissed(written.draft);
     if (titleOnly) return;
+    // A tour is playing: its card owns the keyboard (see `tourActive` above).
+    if (tourActive) return;
     return focusComposerWhenShown(composerRef, 'workbench-chat-composer');
     // Once per ask and per course: the draft and mentions are read as they are then.
     // Also when the course's title arrives late (a course outside the viewer's
@@ -1060,6 +1106,8 @@ export function WorkbenchChat({
       attachments: WorkbenchMaterial[],
       refs: readonly ElementRef[] = [],
       courses: readonly CourseRef[] = [],
+      /** Set when the message answers an `ask_user` question. */
+      questionAnswer?: QuestionAnswer,
     ): Promise<{
       accepted: boolean;
       elementRefsAccepted: boolean;
@@ -1095,7 +1143,14 @@ export function WorkbenchChat({
         const result = sessionId
           ? {
               accepted: true,
-              ...(await postWorkbenchMessage(sessionId, text, attachments, refs, courses)),
+              ...(await postWorkbenchMessage(
+                sessionId,
+                text,
+                attachments,
+                refs,
+                courses,
+                questionAnswer,
+              )),
             }
           : await draftConversation!.start({
               text,
@@ -1166,13 +1221,14 @@ export function WorkbenchChat({
    * A question card's answer. The SAME send path as typing it out, so the answer
    * is an ordinary user message on an ordinary optimistic send — which is the
    * whole answer protocol `ask_user` has (no correlation id; see
-   * `LIFECYCLE.userQuestion`).
+   * `LIFECYCLE.userQuestion`). How it was given rides beside the text for the
+   * server's record (`question-answer.ts`); the model reads only the text.
    */
   const answerQuestion = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, questionAnswer?: QuestionAnswer): Promise<boolean> => {
       const answer = text.trim();
       if (!answer) return false;
-      return (await submit(answer, [])).accepted;
+      return (await submit(answer, [], [], [], questionAnswer)).accepted;
     },
     [submit],
   );
@@ -1241,7 +1297,14 @@ export function WorkbenchChat({
     setSlashDismissed(null);
     setMentionDismissed(null);
     setMentionOpen(false);
-    const result = await submit(text, selectedMaterials, selectedRefs, selectedCourses);
+    // A message sent while a question waits answers it: record it as free text.
+    const result = await submit(
+      text,
+      selectedMaterials,
+      selectedRefs,
+      selectedCourses,
+      composerAnswerFor(pending),
+    );
     // A hand-over started a new draft meanwhile and already cleared this one's
     // text, picks and references, or the composer moved to another
     // conversation: nothing it shows now is this send's to settle or restore.
@@ -1490,7 +1553,7 @@ export function WorkbenchChat({
                     inlineMentions.afterEdit(text);
                   }}
                   onPaste={(event) => {
-                    if (!materials.enabled || !event.clipboardData) return;
+                    if (!canSend || !materials.enabled || !event.clipboardData) return;
                     const files = composerFilesFromClipboard(event.clipboardData);
                     if (files.length === 0) return;
                     event.preventDefault();
@@ -1506,16 +1569,18 @@ export function WorkbenchChat({
                   disabled={!canSend}
                   ariaKeyShortcuts={COMPOSER_SEND_ARIA_KEYSHORTCUTS}
                   placeholder={t(
-                    shouldPromptForRefInstruction({
-                      hasElementRefs: elementRefs.length > 0,
-                      hasText: !!draft.trim(),
-                    })
-                      ? 'workbench.chat.refsNeedInstruction'
-                      : queued
-                        ? 'workbench.chat.queuedPlaceholder'
-                        : live
-                          ? 'workbench.chat.interruptPlaceholder'
-                          : 'workbench.chat.continuePlaceholder',
+                    contextBlocked
+                      ? 'workbench.chat.contextBlockedPlaceholder'
+                      : shouldPromptForRefInstruction({
+                            hasElementRefs: elementRefs.length > 0,
+                            hasText: !!draft.trim(),
+                          })
+                        ? 'workbench.chat.refsNeedInstruction'
+                        : queued
+                          ? 'workbench.chat.queuedPlaceholder'
+                          : live
+                            ? 'workbench.chat.interruptPlaceholder'
+                            : 'workbench.chat.continuePlaceholder',
                   )}
                   className={styles.composer.input}
                 />

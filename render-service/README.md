@@ -140,20 +140,16 @@ request finishes or aborts. A video export and a preview can therefore run at
 the same time. Request buffering still shares the bounded extraction gate;
 the preview deadline also covers waiting for that gate.
 
-`/preview` requires fully self-contained scenes (inline code and data: URLs
-only); network, blob:, and relative references are rejected. Slide media must
-use `data:` URLs, and interactive scenes must contain embedded HTML whose
-resource references are inline or `data:` URLs. Non-self-contained inputs fail
-with `422` instead of returning a misleading PNG. Detection is best-effort:
-some exotic external constructs (for example, `object data`, `track src`, and
-CSS `@import`) may pass validation; self-contained scenes are the caller's
-responsibility, and end-to-end fidelity for persisted scenes arrives with
-caller-side preparation (tracked separately).
+Slide media in `/preview` must use `data:` URLs. Interactive scenes must carry
+embedded HTML, with resources provided inline, as `data:` URLs, or as pinned
+hosted-library references. Other resource references detected by validation
+return `422` instead of a misleading PNG. The iframe's request guard also
+blocks network access for references the validator does not detect.
 
 `POST /interactive-runtime-check` applies playback's HTML post-processing before
 validating resource references and running the scene in a sandboxed iframe.
-Chromium loads pinned hosted-library files from the render service through
-request interception. The default URL prefix is
+Both routes load pinned hosted-library files from the render service through
+Chromium request interception. The default URL prefix is
 `/vendor/interactive/`. A deployment using a mirror must set
 `INTERACTIVE_ASSET_BASE_URL` to the same value in the app build and the render
 service. Both prefixes resolve to local files. Other network requests from the
@@ -272,7 +268,9 @@ that untrusted page contained:
   the Compose file). With `RENDER_EGRESS_LOCKDOWN=true` (the default) the entrypoint
   **fails closed**: if the rules can't be applied (missing capability, backend
   mismatch) the container exits non-zero rather than start an unisolated service
-  the app would still advertise as healthy. An operator who knowingly accepts an
+  the app would still advertise as healthy. The same applies to IPv6:
+  when the container has an IPv6 address outside loopback, the IPv6 rules must
+  apply as well; otherwise disable IPv6 on the container network. An operator who knowingly accepts an
   unisolated standalone setup opts out with `RENDER_EGRESS_LOCKDOWN=false`.
   `scripts/egress-smoke.sh <image>` asserts the boundary end-to-end (lockdown
   active, loopback works, a new outbound connection is blocked).

@@ -67,7 +67,7 @@ services:
 
 Do not mount a path that does not exist on the host: Docker creates a directory in its place, and the server refuses to start. With `docker run`, add `-v "$PWD/openmaic.yml:/app/openmaic.yml:ro"`. Restart the container after editing the file. `openmaic.yml` is listed in `.dockerignore`, so it is never baked into an image built from the repository: mount it at run time instead.
 
-Inside a Docker container, `localhost` refers to the container itself. If Ollama, Lemonade, VoxCPM, or ComfyUI runs on the host, use `host.docker.internal`, for example `http://host.docker.internal:11434/v1` or `http://host.docker.internal:8188`. Linux Docker usually also requires `extra_hosts: ["host.docker.internal:host-gateway"]` on the `openmaic` service. Providers declared in `openmaic.yml` are server-managed, so their endpoints may be on the host or a private network without `ALLOW_LOCAL_NETWORKS`. That variable only matters for endpoints a user types: chat base URLs added in **Settings → Model Services**, and the deprecated request fields.
+Inside a Docker container, `localhost` refers to the container itself. If Ollama, Lemonade, VoxCPM, or ComfyUI runs on the host, use `host.docker.internal`, for example `http://host.docker.internal:11434/v1` or `http://host.docker.internal:8188`. Linux Docker usually also requires `extra_hosts: ["host.docker.internal:host-gateway"]` on the `openmaic` service. Providers declared in `openmaic.yml` are server-managed, so their endpoints may be on the host or a private network without `ALLOW_LOCAL_NETWORKS`. That variable only matters for endpoints a user types: chat base URLs added in **Settings → Model Services**.
 
 ## Self-host on a VM
 
@@ -114,8 +114,9 @@ Every server process runs a generation worker; it does not depend on `OPENMAIC_A
 | `OPENMAIC_GENERATION_RUN_MAX_CONCURRENT` | `4` | Runs one process executes at once. |
 | `OPENMAIC_GENERATION_RUN_STREAMS_PER_OWNER` | `16` | Run event streams one owner may hold open on one process. |
 | `OPENMAIC_GENERATION_RUN_RETENTION_HOURS` | `24` | How long a finished run keeps its full event log before it is compacted. |
+| `OPENMAIC_GENERATION_SCENE_CONTENT_DEADLINE_MS` | `300000` | How long one scene-content attempt may run, in milliseconds, before the step fails as a timeout. |
 
-Runs share the agent runtime's lease timing (`OPENMAIC_AGENT_RUNTIME_SCAN_INTERVAL_MS`, `_HEARTBEAT_MS`, `_LEASE_TTL_MS`, `_MAX_ATTEMPTS`; see `.env.example`). When a server stops or restarts, a rolling update included, its runs continue on another instance, or on the same one when it starts again, from their last finished step: progress pauses for about the lease TTL (10 seconds by default) and the step that was in progress is generated again. A run interrupted `OPENMAIC_AGENT_RUNTIME_MAX_ATTEMPTS` times in a row (5 by default) without finishing a step pauses at that step with Retry; raise it if rolling updates over many instances reach it.
+Runs share the agent runtime's lease timing (`OPENMAIC_AGENT_RUNTIME_SCAN_INTERVAL_MS`, `_HEARTBEAT_MS`, `_LEASE_TTL_MS`, `_MAX_ATTEMPTS`; see `.env.example`). When a server stops or restarts, a rolling update included, its runs continue on another instance, or on the same one when it starts again, from their last finished step, and the step that was in progress is generated again. On SIGTERM (a rolling update, `docker compose down`) the server releases its runs as it shuts down, so they can continue at once. A server that dies instead (a crash, or a kill before its shutdown has finished) leaves them waiting for their lease to expire: progress pauses for about the lease TTL (10 seconds by default). A run whose server dies more than `OPENMAIC_AGENT_RUNTIME_MAX_ATTEMPTS` times in a row (5 by default) before it finishes a step pauses at that step with Retry; a run released on shutdown does not count toward this.
 
 ## Server-side persistence (PostgreSQL)
 
@@ -173,6 +174,8 @@ Compose connects OpenMAIC to the rendering service through `RENDER_SERVICE_URL`.
 ## Environment variables
 
 See [Configuration](./configuration.mdx) for model configuration (`openmaic.yml` and the model settings) and every environment variable. At least one chat model must be configured before courses can be generated.
+
+The Next.js request gateway (`proxy.ts`) runs on Node.js. If you build with `NEXT_PUBLIC_WORKBENCH_ENABLED=true` but leave `OPENMAIC_AGENT_RUNTIME_ENABLED` off at runtime, the gateway returns `404` for `/workbench` and its subpaths. The home page still opens in Classic mode and `/workspace` redirects to `/`.
 
 ## Access control
 

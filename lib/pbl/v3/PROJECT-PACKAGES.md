@@ -60,6 +60,7 @@ It requires no built-in project registration.
     "profile": "python3",
     "sourceRoots": ["src"],
     "buildSources": ["src/main.py"],
+    "assessmentWorkspace": "snapshot",
     "evaluations": { "first-milestone": "tests/first.json" }
   },
   "teaching": [{
@@ -74,19 +75,34 @@ It requires no built-in project registration.
 
 Definition paths select `docs`, `skills`, `skeleton`, `tests`, and `rubric` for
 requirements, pedagogy, starters, tests, and rubric. Starters include
-`skeleton/PLAN.md`. Every agent stage requires a teaching binding keyed by
-`<milestone-id>:<stage-index>` and its role. Project overview text lives in
-`definition.intro.say`; it is metadata for the welcome inside the first teaching
-step, with no separate intro stage or teaching binding. Every milestone follows
-the same seven steps, with final mentor reflection completing the project. Section names follow `A-teach.md` style and array order controls
-progression. The teaching runner reads the root Skill and active section through
-`read_next_skill` with its existing review/new-learner-turn gates. Only bound
-documents for that role/stage enter context. Non-guided stages receive their
-bound documents and Skill sections directly in the role context. Guided stages
-retain the section-by-section `read_next_skill` gates. Role prompt templates can
-place context with `{{seed}}`; when omitted, the runtime appends the context so
-course materials and stage state still reach the agent. Course Skills never enter the
-global/user general-purpose Skill catalog or grant tools or future-stage access.
+`skeleton/PLAN.md`. Every stage with its own role (teaching, decision, plan, code and
+recap) requires a teaching binding keyed by `<milestone-id>:<stage-index>` and its
+role. A test or quiz step may have one binding, for the role that speaks there:
+`mentor` for the assessment introduction or, in a test step, `coder` for repair after
+a failed run. Without one, the step runs on the platform's Skill alone. Project
+overview text lives in `definition.intro.say`; it reaches the role of the first
+teaching step as that step's introduction, with no separate intro stage or teaching
+binding. New milestones can declare four stages: a discussion dialogue, plan production, code production with tests, and mentor recap with quiz. Bind the four roles at indexes 0–3. Keep evaluator resources and answer keys private. New studies of previously installed seven-stage packages combine the original role-scoped materials; installed archive bytes are retained.
+
+A binding's `entrypoint` is the general guidance of the step and its `sections` are
+the parts to teach. Section names follow `A-teach.md` style and are unique within a
+binding; the array order, not the name, is the order the model receives them in. When
+a run starts, the whole guidance of the step is placed in the role's system prompt
+after the platform's Skill for that step: the entrypoint once, then every section.
+No tool fetches guidance and nothing is disclosed section by section. Only documents
+bound to that role/stage enter the prompt, as reference materials. Role prompt
+templates can place the step data with `{{seed}}`; when omitted, the runtime appends
+it so course materials and stage state still reach the agent. A role definition's
+`tools` array does not select tools: the platform registers them from the role and
+the step. Course guidance never enters the
+global/user general-purpose Skill catalog or grants tools or future-stage access.
+
+Guidance says what to teach. How a step runs and how the learner leaves it belong to
+the platform, so guidance must not name tools, describe the screen, give flow
+instructions or set a completion condition. The rules are in
+[Writing guidance for a course package](TEACHING-HARNESS.md#writing-guidance-for-a-course-package),
+and [Where instructions come from](TEACHING-HARNESS.md#where-instructions-come-from)
+shows where each part of a package lands in the prompt.
 
 Built-in Java/Python samples are converted through this same contract during
 export. Their virtual requirements/pedagogy paths become `docs`/`skills`. A
@@ -113,7 +129,11 @@ into the planner's definition.
 Set `providerId` and `voiceId` for each binding. Add `modelId` when the voice
 requires a specific model. Roles may share a voice. The workbench uses the
 platform narrator when a binding is absent or incompatible with the active TTS
-service, model, or configured voice catalogue.
+service, model, or configured voice catalogue. In a four-stage study, the
+opening discussion and the recap share the mentor binding. If the package
+omits it, both use the discussion binding. An unavailable selected voice follows
+the usual platform fallback. Planning and coding retain their own bindings.
+Earlier seven-step studies continue to resolve all four roles independently.
 Provider credentials and endpoints belong to the host. After changing the source
 descriptor, rebuild the package so its manifest and scene references point to the
 new checksum. Existing studies keep their pinned project revision.
@@ -141,6 +161,19 @@ milestone’s result is never substituted for the whole project. `gains` and
 actual project title, milestone count and decision count always come from the
 project definition. Copy is plain public text, never trusted HTML, teaching
 instructions, hidden answers or grading criteria.
+
+For a four-stage project, write a concrete project objective in `definition.intro.say`
+and an observable final result in `presentation.hero.finishedWork`. Write a concise
+`goal` and `teaching.targetOutcome` or public `deliverables` for each milestone.
+The public `shareResult.description` can also describe a milestone's result.
+The opening uses the authored milestone order and the learner's actual position.
+It draws on the current milestone's `teaching.concepts`, contract, decision IDs and
+bound course Skill for the lesson. During author review, read the first reply for
+the project and for a later milestone. Check the project objective and finished
+work, the count and one observable result per milestone, the current concepts, and
+each offered decision. If a reader cannot tell what a milestone produces, fill
+in its public outcome or deliverables. A milestone with no decisions should
+describe the task without directing the learner to a form.
 
 Export adds `pbl-v3-presentation@1` only for packages using this metadata; import
 requires the capability before any upload. New readers accept old v3 packages
@@ -242,7 +275,7 @@ The quoted learner-decision block is bounded to 64 KiB in both initial role prom
 and live dialogue updates. Normal proposals remain verbatim. Oversized cumulative
 input becomes an explicitly incomplete, Unicode-safe excerpt; the Agent must ask
 for concise clarification before relying on missing behavior, rather than guess.
-Saved responses, revisions and approval/workflow gates are unchanged. This bounds
+Saved responses, revisions and step exits are unchanged. This bounds
 one model-input component, not total teaching time, conversation or tool use.
 
 ## Quiz feedback
@@ -290,6 +323,26 @@ and `{resources}` text; authored template arguments keep their existing expansio
 Literal-argument positions are host-derived execution metadata, not package fields.
 Python AST checks consume source bytes so valid BOM/encoding declarations follow
 Python's own decoding rules, without executing the program.
+
+The runtime template declares the assessment resource contract once in
+`runtime.assessmentWorkspace`. Use `snapshot` when each evaluation can run on a
+verified copy of the permitted source files, with its own current directory,
+`{build}` output and private test resources. A test that needs a local server
+can bind an available ephemeral port. A running application can keep serving
+requests while these assessments run and while the host checks their receipts.
+The runner shares the sandbox's network and other OS resources. A fixed shared
+port, writable external data, a fixed build directory or application-owned files
+outside the snapshot require `exclusive`. That mode uses the original workspace
+and quiesces the managed application before dispatch. The choice applies to
+both process-served pages and fixed HTML. It belongs to the runtime template
+that supplies the assessment commands.
+
+Classroom manifests containing the field require `pbl-v3-assessment-workspace@1`.
+On import, existing version-one archives without the field retain their original
+execution contract. The older fixed-HTML capability supplied snapshot assessments,
+and the other legacy runners used the exclusive workspace. Already dispatched
+assessments keep their original command and mode through retries and collection.
+Read-only version checks may preserve a healthy application in either mode.
 
 Tests, answer keys and rubric files stay outside the learner workspace. The
 evaluation runner stages `tests/` and `rubric/` in its temporary directory; argv
@@ -353,17 +406,19 @@ Version 1 supports UTF-8 text resources only: at most 256 PBL scenes, 16 project
 512 files and 8 MiB per classroom; 512 KiB per file. Export applies the same
 aggregate limits as import, counting each content checksum once. The export
 response also serializes shared bundles once and maps scene references to them.
-Teaching prompts, plan-derived teaching context and review questions have no
+Teaching prompts and plan-derived teaching context have no
 application-defined token/character budget. Package file-count, archive-size and
 path validation remain in force independently of teaching generation.
-Conversation history has a separate teaching context window; learner replies remain
-there in full, while entry/live review metadata records only the eligible response count.
+Conversation history has a separate teaching context window
+([Teaching context and model windows](TEACHING-CONTEXT.md)); learner replies remain
+there in full.
 Executable test support files total at most 24 KiB; evaluation descriptors, rubric
 files and declared answer keys stay host-side and are never staged in the sandbox;
 starter source snapshots fit the runtime's 256-file / 1 MiB limit;
 each evaluation payload is at most 48 KiB. Generated build/evaluation commands must
-also fit the sandbox's 32 KiB UTF-8 command limit, including encoded executable support
-resources and the runner itself; import validates this tighter bound.
+also fit their transport budget including encoded support resources and the runner
+itself. Ordinary commands have a 32 KiB UTF-8 limit. A verified snapshot assessment
+can use the host-managed file transport up to 1 MiB. Import validates the applicable bound.
 Unsafe paths, symlinks, extra files,
 invalid UTF-8, missing references, checksum/size failures and unsupported profiles
 produce errors before publication. No external resource URLs are downloaded.

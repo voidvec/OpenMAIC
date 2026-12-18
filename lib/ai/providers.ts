@@ -688,6 +688,14 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     requiresApiKey: true,
     icon: '/logos/glm.svg',
     models: [
+      // GLM-5.4 uses the same always-on thinking controls as GLM-5.3.
+      {
+        id: 'glm-5.4',
+        name: 'GLM-5.4',
+        contextWindow: 1000000,
+        outputWindow: 128000,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
       // GLM-5.3 Series - Flagship; thinking cannot be disabled, only scaled
       // via reasoning_effort low/high/max (the API rejects "disabled").
       {
@@ -1090,10 +1098,24 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     icon: '/logos/minimax.svg',
     models: [
       {
+        id: 'MiniMax-M4',
+        name: 'MiniMax M4',
+        contextWindow: 1000000,
+        outputWindow: 131072,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
+      {
         id: 'MiniMax-M3.1-Flash',
         name: 'MiniMax M3.1 Flash',
         contextWindow: 1000000,
         outputWindow: 524288,
+        capabilities: { streaming: true, tools: true, vision: true },
+      },
+      {
+        id: 'DeepSeek-Flash',
+        name: 'DeepSeek Flash',
+        contextWindow: 1000000,
+        outputWindow: 393216,
         capabilities: { streaming: true, tools: true, vision: true },
       },
       {
@@ -2627,7 +2649,9 @@ export function getModel(config: ModelConfig): ModelWithInfo {
           }
 
           if (isStreamingRequest) {
-            return response;
+            // wrapResponseWithReasoning took over response.body; returning the
+            // original response would hand the SDK a locked stream.
+            return normalizedReasoningResponse;
           }
 
           try {
@@ -2688,6 +2712,8 @@ export function getModel(config: ModelConfig): ModelWithInfo {
         anthropicOptions.apiKey = effectiveApiKey;
       }
       if (config.providerId === 'minimax') {
+        // Keep the MiniMax identity on the SDK model so thinking options resolve for any model id.
+        anthropicOptions.name = 'minimax.messages';
         anthropicOptions.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
           const capability = getCatalogThinkingCapability(config.providerId, config.modelId);
           const thinkingCtx = (globalThis as Record<string, unknown>).__thinkingContext as
@@ -2698,6 +2724,7 @@ export function getModel(config: ModelConfig): ModelWithInfo {
           if (
             capability?.requestAdapter === 'anthropic' &&
             capability.control !== 'none' &&
+            capability.toggleable !== false &&
             getThinkingMode(thinking) === 'disabled' &&
             init?.body &&
             typeof init.body === 'string'
@@ -2879,6 +2906,10 @@ export function getProvider(providerId: ProviderId): ProviderConfig | undefined 
  * documents 1024k / 1024k and image input, but callers send `outputWindow` as
  * `max_tokens` without subtracting the prompt, which exceeds Ark's
  * input+output limit, so that ceiling is omitted.
+ *
+ * Xiaomi MiMo Token Plan (subscription page, 2026-11-23): UltraSpeed comes with
+ * the Pro and Max tiers; the pay-as-you-go API offers it only on request.
+ * Windows and capabilities are the model page's shared V2.6 row.
  */
 const PLAN_ONLY_MODELS: Partial<Record<ProviderId, readonly ModelInfo[]>> = {
   kimi: [
@@ -2953,6 +2984,15 @@ const PLAN_ONLY_MODELS: Partial<Record<ProviderId, readonly ModelInfo[]>> = {
       id: 'kimi-k2.8-preview',
       name: 'Kimi K2.8 Preview',
       contextWindow: 1048576,
+      capabilities: { streaming: true, tools: true, vision: true },
+    },
+  ],
+  xiaomi: [
+    {
+      id: 'mimo-v2.6-pro-ultraspeed',
+      name: 'MiMo V2.6 Pro UltraSpeed',
+      contextWindow: 1048576,
+      outputWindow: 131072,
       capabilities: { streaming: true, tools: true, vision: true },
     },
   ],

@@ -12,6 +12,11 @@ import { Type, type Static } from 'typebox';
 import type { LanguageModel } from 'ai';
 import { nanoid } from 'nanoid';
 import { buildAgent } from '@/lib/agent/runtime/build-agent';
+import {
+  getAgentToolAttemptKey,
+  type AgentLifecycleObserver,
+  type ToolEventObserver,
+} from '@/lib/agent/runtime/tool-observer';
 import { runNativeChild } from '@/lib/agent/runtime/run-native-child';
 import { AgentToolTimeoutError } from '@/lib/agent/runtime/tool-timeout';
 import { createCallLlmStreamFn } from '@/lib/agent/runtime/stream-fn';
@@ -48,6 +53,7 @@ import {
 } from './classroom-actions';
 import { buildNativeSpotlightTool } from './native-spotlight';
 import { buildNativeWhiteboardTools } from './native-whiteboard';
+import { createNativeWhiteboardObservation } from '../whiteboard-observation';
 import { legacyShapeCompatibilityError } from '@/lib/whiteboard/legacy-shape';
 import type { WhiteboardRuntimeService } from '@/lib/whiteboard/runtime/store';
 import type { ElementReferenceEvidence } from '../element-reference';
@@ -565,6 +571,9 @@ export function buildCallAgentTool(opts: {
   languageModel: LanguageModel;
   supportsToolImages?: boolean;
   whiteboardPreview?: WhiteboardPreview;
+  onToolEvent?: ToolEventObserver;
+  onLifecycleEvent?: AgentLifecycleObserver;
+  createRunId?: () => string;
   streamFnFactory?: PiStreamFnFactory;
   onAgentDone: (summary: AgentTurnSummary, outcome?: AgentTurnOutcome) => void;
   onActionDone: (record?: WhiteboardActionRecord) => void;
@@ -581,7 +590,6 @@ export function buildCallAgentTool(opts: {
   nativeWebFetch?: ClassroomFetchUrlOptions;
   nativeWhiteboardService?: WhiteboardRuntimeService;
   nativeWhiteboardStageId?: string;
-  nativeWhiteboardLearnerKey?: string;
   requestStartManualVisibilityRevision?: number;
   requestStartCurrentScene?: RequestStartCurrentScene;
   isUserCued?: () => boolean;
@@ -608,6 +616,7 @@ export function buildCallAgentTool(opts: {
     executionMode: 'sequential',
     awaitAbortCleanup: true,
     execute: async (_toolCallId: string, params: CallAgentParams, signal?: AbortSignal) => {
+      const parentAttempt = getAgentToolAttemptKey();
       if (opts.isSessionClosed?.()) {
         return {
           content: [
@@ -726,6 +735,7 @@ export function buildCallAgentTool(opts: {
               !opts.agentConfigs.some((candidate) => candidate.role === 'teacher'));
           const classroomSkills = isExplainer ? await listClassroomSkills() : [];
           const activatedSkills: string[] = [];
+          const whiteboardObservation = createNativeWhiteboardObservation();
           const spotlightTargets = new Set(spotlightElementIds);
           const spotlightEnabled = Boolean(
             opts.enableNativeChildSpotlight &&
@@ -750,18 +760,17 @@ export function buildCallAgentTool(opts: {
                   }),
                 ]
               : []),
-            ...(opts.nativeWhiteboardService &&
-            opts.nativeWhiteboardStageId &&
-            opts.nativeWhiteboardLearnerKey
+            ...(opts.nativeWhiteboardService && opts.nativeWhiteboardStageId
               ? buildNativeWhiteboardTools({
                   agent,
                   messageId,
                   send,
                   service: opts.nativeWhiteboardService,
                   stageId: opts.nativeWhiteboardStageId,
-                  learnerKey: opts.nativeWhiteboardLearnerKey,
+                  requestStartWhiteboardOpen: opts.body.storeState.whiteboardOpen,
                   requestStartManualVisibilityRevision:
                     opts.requestStartManualVisibilityRevision ?? 0,
+                  observation: whiteboardObservation,
                 })
               : []),
           ];
@@ -793,6 +802,17 @@ export function buildCallAgentTool(opts: {
           const availableToolNames = nativeTools.map((tool) => tool.name);
           const sanitizeNativeDelta = createVisibleSpeechDeltaSanitizer();
           const nativeResult = await runNativeChild({
+            toolObserver:
+              opts.onToolEvent || opts.onLifecycleEvent
+                ? {
+                    identity: { actor: 'child', agentId: agent.id, messageId },
+                    runId: opts.createRunId?.(),
+                    createRunId: opts.createRunId,
+                    parentAttempt,
+                    onEvent: opts.onToolEvent,
+                    onLifecycleEvent: opts.onLifecycleEvent,
+                  }
+                : undefined,
             streamFn: (opts.streamFnFactory ?? createCallLlmStreamFn)(
               {
                 languageModel: opts.languageModel,
@@ -826,6 +846,9 @@ export function buildCallAgentTool(opts: {
                   preview: opts.whiteboardPreview,
                   service: opts.nativeWhiteboardService,
                   stageId: opts.nativeWhiteboardStageId,
+                  agentId: agent.id,
+                  messageId,
+                  observation: whiteboardObservation,
                 })
               : undefined,
             allowedToolNames: new Set(availableToolNames),

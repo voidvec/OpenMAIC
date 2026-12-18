@@ -16,11 +16,10 @@ export const STEP_DEADLINES_MS = {
   /** The outline, its own stream retries included. */
   outline: 300_000,
   agentProfiles: 120_000,
-  /** Per attempt. */
-  sceneContent: 300_000,
   /**
-   * Per attempt. The same work as `sceneContent` — one model call that returns
-   * a whole scene — so it gets the same budget rather than a quarter of it.
+   * Per attempt. The same work scene content used to get — one model call that
+   * returns a whole scene — so it keeps the same budget rather than a quarter
+   * of it (DeepSeek/Zhipu callers need the room).
    */
   sceneActions: 300_000,
   /** Per clip attempt (POST /api/generate/tts). */

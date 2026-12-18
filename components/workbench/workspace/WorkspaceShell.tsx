@@ -1121,12 +1121,15 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
    * its empty-composer state (lazy creation) and the session is minted by the
    * first message. With no classroom open this is the home surface, which is where
    * the empty composer already lives.
+   *
+   * `keepClassroomFocus` leaves a narrow window's focus alone. It is an object
+   * rather than a flag because the rail passes this straight to `onClick`.
    */
-  const startNewConversation = () => {
+  const startNewConversation = (options: { keepClassroomFocus?: boolean } = {}) => {
     draftVisit.current += 1;
     setNewConversationRequested(true);
     setDraftNamesCourse(false);
-    setNarrowFocus('chat');
+    if (!options.keepClassroomFocus) setNarrowFocus('chat');
     collapse.expandChat();
     setMaterialSeed(null);
     // The teacher's own choice, so it also leaves the knowledge base page.
@@ -1166,9 +1169,26 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
    * new-course preview). The conversation that was open before stays in the
    * rail.
    */
-  const talkAboutCourse = () => {
-    startNewConversation();
+  const talkAboutCourse = (options?: { keepClassroomFocus?: boolean }) => {
+    startNewConversation(options);
     setDraftNamesCourse(true);
+  };
+  /**
+   * The Edit tour's last step: bring the conversation beside the course the way
+   * the folded column's tab does, but leave a narrow window's focus on the
+   * classroom. The tour lives in that pane, and handing the column to the
+   * conversation would hide the pane and unmount the tour mid-step.
+   */
+  const revealChat = () => {
+    if (browsingCourse) {
+      if (readOnlyCourse) {
+        startNewConversation({ keepClassroomFocus: true });
+      } else {
+        talkAboutCourse({ keepClassroomFocus: true });
+      }
+      return;
+    }
+    collapse.expandChat();
   };
   // Stable for the memoised classroom pane; always runs the latest render's.
   const talkAboutCourseRef = useRef(talkAboutCourse);
@@ -1183,6 +1203,18 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
     goHomeRef.current = goHome;
   });
   const [goHomeStable] = useState(() => () => goHomeRef.current());
+
+  /**
+   * The context-limit notice's "Start a new chat": opens an ordinary new
+   * conversation. Stable, so `WorkbenchChat` publishes it to the host store
+   * once rather than on every render; the ref keeps it calling the current
+   * `startNewConversation`.
+   */
+  const startChatOutOfBlockedRef = useRef(startNewConversation);
+  useLayoutEffect(() => {
+    startChatOutOfBlockedRef.current = startNewConversation;
+  });
+  const [startChatOutOfBlockedStable] = useState(() => () => startChatOutOfBlockedRef.current());
 
   // ⌘J / Ctrl+J: a new chat from anywhere, exactly as the rail's button.
   const startNewConversationRef = useRef(startNewConversation);
@@ -1755,6 +1787,15 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
     access: courseAccess,
     generating: courseGenerating,
   });
+  // The Edit tour's last step asks for the conversation, whichever reason it is
+  // not on screen: the user's own fold, or a browsed course with none beside it.
+  // Declared after `readOnlyCourse`, the one thing `revealChat` reads that is made
+  // this late: a hook's argument may not close over a later declaration.
+  const revealChatRef = useRef(revealChat);
+  useLayoutEffect(() => {
+    revealChatRef.current = revealChat;
+  });
+  const [revealChatStable] = useState(() => () => revealChatRef.current());
   // The names of courses that are not in the list (someone else's), as their
   // documents loaded here: a tab says what it is, not "untitled".
   const loadedStageId = useStageStore((s) => s.stage?.id ?? null);
@@ -2184,6 +2225,7 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
             newConversation={composerReset}
             conversation={panes.sessionId ?? (draftCourseId ? `draft:${draftCourseId}` : null)}
             draftConversation={draftConversation}
+            onStartNewChat={startChatOutOfBlockedStable}
             onRename={
               // Only a conversation that exists can be named. A draft one has no
               // id to PATCH — its first message mints the session, and the title
@@ -2242,6 +2284,7 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
             // Not known yet is read-only too, but says nothing until it is known.
             readOnlyKnown={courseAccess !== 'unknown'}
             fullscreen={playbackOn}
+            singlePane={narrow}
             // Symmetric with the conversation's fold: offered only while both
             // panes are on screen (the last visible pane cannot fold — see
             // `resolveWorkspaceRender`). Its button lives in the pane's own header.
@@ -2249,6 +2292,7 @@ function WorkspaceShellController({ initialPanes }: { readonly initialPanes: Wor
             onTalkAboutCourse={
               browsingCourse && !readOnlyCourse ? talkAboutCourseStable : undefined
             }
+            onRevealChat={revealChatStable}
           />
         ) : null}
 

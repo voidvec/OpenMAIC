@@ -19,6 +19,15 @@ export function isAgentRuntimeEnabled(): boolean {
   return readBoolean(process.env.OPENMAIC_AGENT_RUNTIME_ENABLED);
 }
 
+/**
+ * The agent writes every page itself instead of calling the page generators.
+ * Server-only, read per run. It covers all page types: there is no per-type
+ * choice, so a session never mixes the two ways of writing a page.
+ */
+export function isDirectPageAuthoringEnabled(): boolean {
+  return readBoolean(process.env.OPENMAIC_AGENT_DIRECT_PAGE_AUTHORING);
+}
+
 /** The Node runtime can start the runner only with a non-empty database URL. */
 export function isAgentRuntimeConfigured(): boolean {
   return isAgentRuntimeEnabled() && Boolean(process.env.DATABASE_URL?.trim());
@@ -133,4 +142,9 @@ export function isVideoExportEnabled(): boolean {
 /** Experimental PPTX import entry point. Default OFF. */
 export function isPptxImportEnabled(): boolean {
   return readBoolean(process.env.NEXT_PUBLIC_ENABLE_PPTX_IMPORT);
+}
+
+/** Deployment-level exporter SDK rollout. Read on the server at request time. */
+export function isExporterSdkEnabled(): boolean {
+  return readBoolean(process.env.OPENMAIC_ENABLE_EXPORTER_SDK);
 }

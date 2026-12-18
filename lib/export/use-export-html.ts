@@ -12,6 +12,7 @@ import type { Scene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
 import { resolveAigcIdentifiers } from '@/lib/video-export/aigc-label';
 import { isAigcLabelEnabled } from '@/lib/config/aigc-label-preference';
+import { useExporterSdk } from './exporter-sdk-provider';
 import {
   STANDALONE_PLAYER_STRING_KEYS,
   type StandalonePlayerStrings,
@@ -67,6 +68,7 @@ export interface ExportHtmlOptions {
 
 export function useExportHtml() {
   const exporting = useExportBusy('html');
+  const useSdk = useExporterSdk();
   const { t, locale } = useI18n();
   // The exported file is handed to this deployment's learners, so it names
   // this deployment rather than the product it was built from.
@@ -140,6 +142,7 @@ export function useExportHtml() {
                 ),
               }
             : undefined,
+          useExporterSdk: useSdk,
           // Too large for one file: the page plus its media folders, zipped.
           format: 'auto',
           zipReadme: t('export.htmlZipReadme'),
@@ -221,7 +224,7 @@ export function useExportHtml() {
         setExportBusy('html', false);
       }
     },
-    [t, locale, brand.productName],
+    [t, locale, brand.productName, useSdk],
   );
 
   return { exporting, exportStandaloneHtml };

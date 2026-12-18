@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import { learnerFacingRole } from '@/lib/pbl/v3/mentor-identity';
 import {
   reportConversationMessages,
   reportProjectResults,
@@ -23,6 +24,14 @@ import {
 import { TextBlock } from '@/components/workbench/chat/text-block';
 import { ReportShareDialog } from './report-share-dialog';
 import { readReportResponse, ReportResponseError } from '@/lib/pbl/v3/report-client';
+
+function recapLabel(outcome: NonNullable<LearningReport['outcomes']>[number]) {
+  if (outcome.recapStatus === 'discussed') return 'pblV3.journey.recapDiscussed';
+  if (outcome.recapStatus === 'delivered') return 'pblV3.journey.recapDelivered';
+  return outcome.recapStatus === 'completed' || outcome.reflected
+    ? 'pblV3.journey.reflected'
+    : 'pblV3.journey.notReflected';
+}
 
 /** Report reads never prepare an environment; the same surface opens from hero or workbench. */
 export function ProjectReport({
@@ -509,13 +518,7 @@ export function ProjectReport({
                             {t('pblV3.stageNames.quiz')}:{' '}
                             {o.quiz ? `${o.quiz.score}/${o.quiz.total}` : t('pblV3.journey.noQuiz')}
                           </span>
-                          <span>
-                            {t(
-                              o.reflected
-                                ? 'pblV3.journey.reflected'
-                                : 'pblV3.journey.notReflected',
-                            )}
-                          </span>
+                          <span>{t(recapLabel(o))}</span>
                         </div>
                       ))}
                   </li>
@@ -585,7 +588,12 @@ export function ProjectReport({
                       className="min-w-0 rounded-xl border p-3 [overflow-wrap:anywhere]"
                     >
                       <summary className="cursor-pointer text-sm">
-                        {m.role === 'learner' ? t('pblV3.learner') : t(`pblV3.roles.${m.role}`)} ·{' '}
+                        {m.role === 'learner'
+                          ? t('pblV3.learner')
+                          : report.journey === 'four-stage'
+                            ? t(`pblV3.personas.${learnerFacingRole(m.role, report.journey)}`)
+                            : t(`pblV3.roles.${m.role}`)}{' '}
+                        ·{' '}
                         {report.milestones.find((x) => x.id === m.milestone)?.title ??
                           report.project.title}
                       </summary>

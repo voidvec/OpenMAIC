@@ -534,6 +534,7 @@ async function fetchPlayerAsset(path: string): Promise<string> {
 }
 
 export interface StandaloneHtmlExportOptions extends StandaloneMediaDeps {
+  useExporterSdk?: boolean;
   strings: StandalonePlayerStrings;
   /**
    * The mandatory AI-generated notices (visible label + provider/content id).
@@ -658,6 +659,7 @@ export async function buildStandaloneHtmlExport(
   scenes: Scene[],
   options: StandaloneHtmlExportOptions,
 ): Promise<StandaloneHtmlExport> {
+  const exporter = options.useExporterSdk ? await import('@openmaic/exporter/html') : undefined;
   const fetchAsset = options.fetchAsset ?? fetchPlayerAsset;
   const includeNarration = options.includeNarration === true;
   // Without narration, skip collecting audio and video bytes altogether
@@ -671,6 +673,7 @@ export async function buildStandaloneHtmlExport(
     videoBytes: includeNarration,
     audioElements: false,
     interactiveMedia: includeNarration,
+    useExporterSdk: options.useExporterSdk,
   });
   const bytes = await collectStandaloneMediaBytes(snapshot, options, {
     playbackMedia: includeNarration,
@@ -752,9 +755,10 @@ export async function buildStandaloneHtmlExport(
     for (const { key, mimeType, blob } of payloads) {
       embeddedMedia.push({ key, mimeType, base64: await blobToBase64Parts(blob) });
     }
-    const blob = new Blob(assembleStandaloneHtmlParts({ ...page, embeddedMedia }), {
-      type: 'text/html;charset=utf-8',
-    });
+    const input = { ...page, embeddedMedia };
+    const blob = exporter
+      ? exporter.exportStandaloneHtml(input)
+      : new Blob(assembleStandaloneHtmlParts(input), { type: 'text/html;charset=utf-8' });
     // The estimate is a guard, not a measurement: the ceiling holds exactly.
     if (blob.size <= maxBytes) {
       return {
@@ -770,12 +774,20 @@ export async function buildStandaloneHtmlExport(
   }
 
   await ensureInlineDecoded();
-  const blob = await buildStandaloneZip(
-    // Images named by path, also when the single file was assembled first.
-    { ...page, manifest: linkedPrepared.manifest },
-    { payloads, files: linked.files },
-    { ...options, maxPageBytes: maxBytes },
-  );
+  // Images are named by path even when the single file was assembled first.
+  const zipPage = { ...page, manifest: linkedPrepared.manifest };
+  const zipContent = { payloads, files: linked.files };
+  const zipOptions = { ...options, maxPageBytes: maxBytes };
+  const assembleZip = exporter?.buildStandaloneZip ?? buildStandaloneZip;
+  let blob: Blob;
+  try {
+    blob = await assembleZip(zipPage, zipContent, zipOptions);
+  } catch (error) {
+    if (exporter && error instanceof exporter.StandaloneHtmlTooLargeError) {
+      throw new StandaloneHtmlTooLargeError(error.estimatedBytes, error.kind);
+    }
+    throw error;
+  }
   return {
     format: 'zip',
     blob,

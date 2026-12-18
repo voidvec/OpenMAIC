@@ -294,7 +294,11 @@ const server = http.createServer(async (req, res) => {
       if (renewing) {
         // The owner page exchanges its newly issued grant directly. The
         // learner document receives neither the bearer nor an activity signal.
-        if (target.transport !== 'document' || req.headers.origin !== target.appOrigin)
+        if (
+          (target.transport !== 'document' && target.renewableDocument !== true) ||
+          typeof target.appOrigin !== 'string' ||
+          req.headers.origin !== target.appOrigin
+        )
           throw new Error('Invalid renewal origin');
         res.writeHead(200, {
           'access-control-allow-origin': target.appOrigin,
@@ -316,6 +320,7 @@ const server = http.createServer(async (req, res) => {
       res.end(
         JSON.stringify({
           activityKey: activityKey(host),
+          expiresAt: target.expiresAt,
           appOrigin: target.appOrigin,
           standaloneDocument: target.transport === 'document',
         }),
@@ -369,6 +374,8 @@ const server = http.createServer(async (req, res) => {
     const documentUrl = path.pathname === '/' && path.search === '?__openmaic_document=1';
     const document = documentUrl && ['GET', 'HEAD'].includes(req.method);
     const target = await resolve(ticket, host, false, document);
+    // The browser may have left before the upstream cleanup listener exists.
+    if (res.destroyed) return;
     if (target.transport === 'document') {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',

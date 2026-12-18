@@ -1,11 +1,19 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import {
   conversationScope,
+  visibleThroughCursor,
   newLegacyDirections,
+  orderedTeachingParts,
   type LearningBoardDisplay,
   type LearningConversationEntry,
+  type ReplyDisplayCursor,
 } from './conversation';
+import { diagramDescription } from './lesson-diagram';
 import { parseFileReference } from './file-reference';
+import { synthesisText } from './narration-speech';
+
+export { visibleThroughCursor } from './conversation';
+export { synthesisText } from './narration-speech';
 
 type Part = LearningConversationEntry['parts'][number];
 export type ToolPart = Extract<Part, { kind: 'tool' }>;
@@ -53,8 +61,34 @@ export function narrationTurn(entry: LearningConversationEntry) {
   return entry.inputId === undefined ? entry.id : `${conversationScope(entry)}:${entry.inputId}`;
 }
 
-/** Speech reads plain words: links keep their label, emphasis and code marks go. */
+/** Both the transcript and the avatar reveal the same prefix of the original Markdown. */
+export function revealedMarkdown(markdown: string, fraction: number) {
+  return markdown.slice(0, Math.ceil(markdown.length * fraction));
+}
+
+/** Append-only text for the live playhead, while Markdown may still be incomplete. */
 export function spokenText(text: string, streaming = false) {
+  // Speak a teaching diagram's accessible description. Parsing fenced blocks keeps real
+  // code examples (including literal Markdown inside longer fences) intact.
+  if (text.includes('mermaid')) {
+    function substituteDiagrams(node: ReturnType<typeof fromMarkdown> | MarkdownBlock) {
+      if ('children' in node) {
+        // Keep source offsets valid by replacing the last diagram first.
+        node.children.slice().reverse().forEach(substituteDiagrams);
+      } else if (node.type === 'code' && node.lang === 'mermaid') {
+        const { start, end } = node.position!;
+        text =
+          text.slice(0, start.offset) +
+          (diagramDescription(node.value) ?? '') +
+          text.slice(end.offset);
+      }
+    }
+    substituteDiagrams(fromMarkdown(text));
+  }
+  if (streaming) {
+    // The language name can arrive a character at a time, before Markdown recognises a diagram.
+    text = text.replace(/(?:^|\n) {0,3}(?:`{3,}|~{3,})(?:m|me|mer|merm|merma|mermai)?$/u, '');
+  }
   // The playback buffer only appends. Consume complete links first and withhold a
   // possible final link (including an image's "!") until its label is stable.
   return text
@@ -167,7 +201,7 @@ export function narrationSteps(
   function holdForSpeech(points: PointStep[]) {
     for (const next of points.slice(1)) next.untilSpeech = points[0];
   }
-  const steps = entry.parts.flatMap((part, index): NarrationStep[] => {
+  const steps = orderedTeachingParts(entry).flatMap(({ part, index }): NarrationStep[] => {
     const at = { id: part.id, part: index };
     if (part.kind === 'text') {
       if (isSpokenReceipt(part)) return [];
@@ -239,7 +273,7 @@ export function narrationSteps(
           kind: 'board',
           ids: display.ids ?? [],
           // Wiping the board is not a reason to look at it: an empty board stays away.
-          show: display.op === 'close' ? false : display.op === 'clear' ? undefined : true,
+          show: boardVisibility(display.op),
           ...(display.op === 'clear' && part.status === 'succeeded' ? { clear: true } : {}),
           ...(display.removes?.length ? { removes: display.removes } : {}),
           tool: part,
@@ -258,6 +292,47 @@ export function narrationSteps(
   // retains its individual actions, including its final location.
   if (entry.status === 'running') holdForSpeech(pendingPoints);
   return steps;
+}
+
+/** The worker has already produced the earlier parts. Only their unread prose
+ * belongs ahead of the new output; requeueing their tools would replay effects. */
+export function continuationSteps(
+  entry: LearningConversationEntry,
+  steps: NarrationStep[],
+  context?: Parameters<typeof synthesisText>[1],
+  cursor = entry.displayCursor,
+) {
+  const start = entry.continuationStart;
+  if (start === undefined) return steps;
+  if (!cursor || cursor.replyId !== entry.id) return steps.filter((step) => step.part >= start);
+  const at = entry.parts.findIndex((part) => part.id === cursor.partId);
+  if (cursor.partId !== null && at === -1) return steps.filter((step) => step.part >= start);
+  return steps.flatMap((step): NarrationStep[] => {
+    if (step.part >= start) return [step];
+    const part = entry.parts[step.part];
+    if (step.kind !== 'say' || part.kind !== 'text' || step.part < at) return [];
+    const length = part.text.length;
+    const from = Math.round((step.passage?.from ?? 0) * length);
+    const end = Math.round((step.passage?.to ?? 1) * length);
+    const begin = Math.max(from, step.part === at ? (cursor.offset ?? length) : 0);
+    if (begin >= end || !length) return [];
+    // A cursor may fall inside a link destination or teaching diagram. Project
+    // the suffix of the parsed passage instead of reading the raw cut markup.
+    const source = step.markdown ?? part.text.slice(from, end);
+    const partial = begin > from;
+    const text = partial ? synthesisText(source, context, begin - from) : step.text;
+    return text
+      ? [
+          {
+            ...step,
+            markdown: partial ? undefined : source,
+            text,
+            streaming: false,
+            passage: { from: begin / length, to: end / length, point: null },
+          },
+        ]
+      : [];
+  });
 }
 
 /** Reuse a successful completion's own speech slot so its button hint is still spoken once. */
@@ -294,7 +369,7 @@ export function pointerAt(steps: readonly NarrationStep[], index: number) {
     const step = steps[at];
     if (step.kind === 'say' && step.passage) return step.passage.point ?? undefined;
     if (step.kind === 'point')
-      return closed && 'selector' in step.target ? undefined : (step.untilSpeech ?? step);
+      return closed && !('path' in step.target) ? undefined : (step.untilSpeech ?? step);
     if (step.kind !== 'board' || step.tool.status !== 'succeeded') continue;
     if (step.show !== false) return undefined;
     closed = true;
@@ -333,14 +408,54 @@ export function learnerTurn(
     : undefined;
 }
 
-/** Whether the role has the whiteboard in view at a step: its last board call decides. */
-export function boardAt(steps: readonly NarrationStep[], index: number) {
+/** The last write, close, or reachable teaching target owns the work area. */
+export function boardAt(
+  steps: readonly NarrationStep[],
+  index: number,
+  canPointAt?: (target: NarrationTarget, id: string) => boolean,
+) {
   for (let at = Math.min(index, steps.length - 1); at >= 0; at--) {
     const step = steps[at];
+    if (step.kind === 'point' && (canPointAt?.(step.target, step.id) ?? true))
+      return { id: step.id, show: false };
     if (step.kind === 'board' && step.show !== undefined && step.tool.status === 'succeeded')
       return step;
   }
   return undefined;
+}
+
+function boardVisibility(op: LearningBoardDisplay['op'] | undefined) {
+  if (op === 'clear' || op === 'read' || op === 'point') return undefined;
+  return op !== 'close';
+}
+
+/** The last board the tutor left on screen in this stage. A live reply owns its
+ * own playhead, so its tools (and any newer retry) are outside this history. */
+export function settledBoardCue(
+  conversation: readonly LearningConversationEntry[],
+  beforeReply?: string,
+  canPointAt?: (target: NarrationTarget) => boolean,
+) {
+  const boundary = beforeReply
+    ? conversation.findIndex((entry) => entry.id === beforeReply)
+    : conversation.length;
+  for (let i = boundary - 1; i >= 0; i--) {
+    const entry = conversation[i];
+    if (entry.boundary) break;
+    if (entry.speaker === 'user' || (entry.status && entry.status !== 'succeeded')) continue;
+    const parts = orderedTeachingParts(entry);
+    for (let p = parts.length - 1; p >= 0; p--) {
+      const { part } = parts[p];
+      if (part.kind !== 'tool' || part.action !== 'board' || part.status !== 'succeeded') continue;
+      const display = part.display as Partial<LearningBoardDisplay> | undefined;
+      // Let the learner keep working at the last teaching target until another board cue.
+      const key = entry.id + '/' + part.id;
+      if (display?.op === 'point' && display.target && (canPointAt?.(display.target) ?? true))
+        return { key, show: false };
+      const show = boardVisibility(display?.op);
+      if (show !== undefined) return { key, show };
+    }
+  }
 }
 
 /**
@@ -414,6 +529,50 @@ export interface NarrationProgress {
   said: number;
   /** Live draft still playing after a formal receipt replaced it in history. */
   displaced?: string;
+  /** Receipts distinguish consecutive attempts that share the same visible bubble. */
+  retryCommandId?: string;
+  /** Source position in the snapshot that was actually shown, independent of later deltas. */
+  cursor?: ReplyDisplayCursor;
+}
+
+/** Freeze the screen's Markdown offset, never a percentage of an as-yet growing reply. */
+export function replyDisplayCursor(
+  entry: LearningConversationEntry,
+  progress: Pick<NarrationProgress, 'part' | 'said' | 'cursor'>,
+): ReplyDisplayCursor {
+  if (progress.cursor?.replyId === entry.id) return progress.cursor;
+  const part = entry.parts[progress.part];
+  if (!part) return { replyId: entry.id, partId: null };
+  return {
+    replyId: entry.id,
+    partId: part.id,
+    ...(part.kind !== 'tool' && {
+      offset:
+        part.kind === 'text' ? revealedMarkdown(part.text, progress.said).length : part.text.length,
+    }),
+  };
+}
+
+/** A stage exit waits only for opening prose still missing from the displayed transcript.
+ * A trailing tool, pause or queued audio can outlive the last visible sentence. */
+export function hasUnreadOpeningText(
+  conversation: readonly LearningConversationEntry[] | undefined,
+  displayed: readonly LearningConversationEntry[] | undefined,
+) {
+  if (!conversation || !displayed || conversation === displayed) return false;
+  return conversation.some((entry, i) => {
+    const shown = displayed[i];
+    if (!entry.currentStage || !entry.stageOpening || entry === shown) return false;
+    return entry.parts.some((part, j) => {
+      if (part.kind !== 'text' || !part.text.trim()) return false;
+      const visible = shown?.parts[j];
+      return (
+        visible?.kind !== 'text' ||
+        visible.id !== part.id ||
+        visible.text.length < part.text.trimEnd().length
+      );
+    });
+  });
 }
 
 /**
@@ -441,17 +600,14 @@ export function toldConversation(
       return entry;
     }
     afterHead = true;
-    const parts = entry.parts.slice(0, told.part + 1).map((part, index) =>
-      index === told.part && part.kind === 'text'
-        ? {
-            ...part,
-            text: part.text.slice(0, Math.ceil(part.text.length * told.said)),
-            streaming: true,
-          }
-        : part,
-    );
+    const shown = visibleThroughCursor(entry, replyDisplayCursor(entry, told), true);
     if (told.displaced)
-      parts.push({ kind: 'text', id: told.id + ':playing', text: told.displaced, streaming: true });
-    return { ...entry, parts };
+      shown.parts.push({
+        kind: 'text',
+        id: told.id + ':playing',
+        text: told.displaced,
+        streaming: true,
+      });
+    return shown;
   });
 }

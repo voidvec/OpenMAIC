@@ -133,7 +133,10 @@ export function WorkspaceTour({
   onEnd,
   onSendExample,
   doneLabel = 'workspace.tour.done',
+  exitBackdropClassName,
   onStart,
+  onStepChange,
+  onEnterStep,
   copy = 'workspace.tour',
 }: {
   readonly steps: readonly TourStep[];
@@ -144,8 +147,18 @@ export function WorkspaceTour({
   readonly onSendExample: (prompt: string) => void;
   /** The last step's button. */
   readonly doneLabel?: string;
+  /** Hand the dimmed page directly to the next modal without revealing the workbench between them. */
+  readonly exitBackdropClassName?: string;
   /** The tour is on screen (the host keeps it up while it moves the workspace). */
   readonly onStart?: () => void;
+  /** The visible step, cleared when the tour yields, leaves or unmounts. */
+  readonly onStepChange?: (step: string | null) => void;
+  /**
+   * A step is about to become current: put on screen whatever it points at.
+   * Called in the same commit as the step change, so the target is there when
+   * the tour starts measuring rather than a beat later, with the card hidden.
+   */
+  readonly onEnterStep?: (step: TourStep) => void;
   /** Where each step's `<id>.title` and `<id>.body` live, for a tour of another surface. */
   readonly copy?: string;
 }) {
@@ -165,13 +178,32 @@ export function WorkspaceTour({
   const cardRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<Element | null>(null);
-  const callbacks = useRef({ onNavigate, onEnd, onSendExample, onStart });
+  const callbacks = useRef({ onNavigate, onEnd, onSendExample, onStart, onEnterStep });
   useEffect(() => {
-    callbacks.current = { onNavigate, onEnd, onSendExample, onStart };
+    callbacks.current = { onNavigate, onEnd, onSendExample, onStart, onEnterStep };
   });
 
-  const step = steps[index];
-  const last = index === steps.length - 1;
+  // `steps` can shrink while the tour plays: the Edit guide leaves its last
+  // step out once the conversation is no longer beside the course (a window
+  // narrowed past the split, see `edit-tour-steps`). The reader keeps the
+  // number they were on, so read the step through a clamped index.
+  const current = Math.min(index, steps.length - 1);
+  const step = steps[current];
+  const last = current === steps.length - 1;
+  // Move the stored index with the list, so Prev and the arrow keys count from
+  // the step on screen rather than from one the list no longer has: shrinking
+  // past the last step would otherwise make the first Prev a no-op. Adjusted
+  // while rendering, the way a component follows a prop it cannot derive from.
+  const [listLength, setListLength] = useState(steps.length);
+  if (steps.length !== listLength) {
+    setListLength(steps.length);
+    if (index > steps.length - 1) setIndex(steps.length - 1);
+  }
+  useLayoutEffect(() => {
+    if (yielded || leaving || !onStepChange) return;
+    onStepChange(step.id);
+    return () => onStepChange(null);
+  }, [step.id, yielded, leaving, onStepChange]);
 
   // Playing: hints that would open under the tour wait; focus comes back after.
   useLayoutEffect(() => {
@@ -282,7 +314,7 @@ export function WorkspaceTour({
   useLayoutEffect(() => {
     const card = cardRef.current;
     if (card?.isConnected) setCardH(card.offsetHeight);
-  }, [index]);
+  }, [current]);
 
   const end = useCallback(
     (how: TourEnd, then?: () => void) => {
@@ -317,9 +349,11 @@ export function WorkspaceTour({
         view.current = needed;
         if (!navigated) callbacks.current.onNavigate(needed);
       }
+      const entered = steps[next];
+      if (entered) callbacks.current.onEnterStep?.(entered);
       setIndex(next);
     },
-    [end, steps.length, viewOf],
+    [end, steps, viewOf],
   );
   const go = useCallback((delta: number) => goTo(index + delta), [goTo, index]);
 
@@ -429,10 +463,14 @@ export function WorkspaceTour({
       className={cn('ws-tour', leaving && 'ws-tour-leaving', yielded && 'ws-tour-yielded')}
       data-testid="workspace-tour"
       data-step={step.id}
+      data-keep-backdrop={exitBackdropClassName && leaving ? '' : undefined}
       data-yielded={yielded || undefined}
       // Out of the accessibility tree too while a dialog is over it.
       inert={yielded || undefined}
     >
+      {exitBackdropClassName && leaving && (
+        <div aria-hidden="true" className={cn('ws-tour-exit-backdrop', exitBackdropClassName)} />
+      )}
       {/* Takes every pointer, so the page under the mask stays still -- all but
           the lit box, on a step whose lit element takes its own click. */}
       {step.passThrough && lit && !waiting ? (
@@ -485,11 +523,11 @@ export function WorkspaceTour({
         }}
       >
         <div className="ws-tour-progress" aria-hidden="true">
-          <span style={{ transform: `scaleX(${(index + 1) / steps.length})` }} />
+          <span style={{ transform: `scaleX(${(current + 1) / steps.length})` }} />
         </div>
         <div key={step.id} className="ws-tour-content">
           <div className="ws-tour-head">
-            <span className="ws-tour-badge">{index + 1}</span>
+            <span className="ws-tour-badge">{current + 1}</span>
             <h2 id={titleId} className="ws-tour-title">
               {t(`${copy}.${step.id}.title`)}
             </h2>
@@ -543,10 +581,10 @@ export function WorkspaceTour({
         </div>
         <div className="ws-tour-foot">
           <span className="ws-tour-count" aria-live="polite">
-            {t('workspace.tour.count', { index: index + 1, total: steps.length })}
+            {t('workspace.tour.count', { index: current + 1, total: steps.length })}
           </span>
           <span className="flex-1" />
-          {index > 0 ? (
+          {current > 0 ? (
             <button
               type="button"
               data-testid="workspace-tour-prev"
@@ -577,6 +615,11 @@ export function WorkspaceTour({
           ) : null}
           {last ? (
             <button
+              // The example step's first example is that step's primary
+              // button: sharing the ref would let the example's unmount clear
+              // it while this reused footer button keeps the same ref prop,
+              // so React never attaches it again.
+              ref={step.action === 'examples' ? undefined : primaryRef}
               type="button"
               data-testid="workspace-tour-done"
               className="ws-tour-btn ws-tour-btn-primary"

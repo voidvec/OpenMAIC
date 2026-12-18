@@ -5,8 +5,15 @@ import type {
   LearningConversationEntry,
   LearningRunFailure,
   LearningBoardDisplay,
+  ReplyDisplayCursor,
 } from '@/lib/pbl/v3/conversation';
-import { deduplicateHandoffs } from '@/lib/pbl/v3/conversation';
+import {
+  continuationOffset,
+  deduplicateHandoffs,
+  joinConversationFragments,
+  visibleThroughCursor,
+  withBoardCallOrder,
+} from '@/lib/pbl/v3/conversation';
 import {
   LEARNER_HANDOFF_EVENT,
   RETAINED_REVIEW,
@@ -19,6 +26,7 @@ import {
   AGENT_EXECUTION_IDLE_TIMEOUT,
   MODEL_REQUEST_IDLE_TIMEOUT,
 } from '@/lib/agent/runtime/request-failure';
+import { SESSION_INTERRUPT_REASONS } from '@/lib/agent-runtime/lifecycle';
 
 /** Never send provider diagnostics, addresses or credentials to a learner. */
 export function learningRunFailure(error: unknown): LearningRunFailure {
@@ -32,7 +40,9 @@ export function learningRunFailure(error: unknown): LearningRunFailure {
     )
   )
     return 'timeout';
-  if (message.startsWith('Teaching turn ended without recording')) return 'incomplete';
+  // Only a turn that showed the learner nothing; one that spoke but was not recorded is
+  // reported as unfinished, since its reply is on screen.
+  if (message.startsWith('Teaching turn ended without a reply')) return 'incomplete';
   return /\b(401|403)\b|unauthori[sz]ed|authentication|api.?key/i.test(message)
     ? 'authentication'
     : /timed?\s*out|timeout|deadline/i.test(message)
@@ -89,8 +99,9 @@ function boardDisplay(
           : name === 'point_at_code'
             ? `${text(input.path)}:${input.startLine}`
             : name === 'point_at_preview'
-              ? text(input.selector)
+              ? text(input.selector) || text(input.label)
               : '';
+  const seq = Object.hasOwn(details, 'committedSeq') ? details.committedSeq : details.lastSeq;
   const ids = Array.isArray(details.elements)
     ? details.elements.flatMap((element) => {
         const id = record(element).id;
@@ -112,20 +123,19 @@ function boardDisplay(
           },
         }
       : {}),
-    ...(name === 'point_at_preview' && text(input.selector)
+    ...(name === 'point_at_preview' && (text(input.selector) || text(input.label))
       ? {
           target: {
-            selector: text(input.selector),
+            ...(text(input.selector)
+              ? { selector: text(input.selector) }
+              : { label: text(input.label) }),
             pointer: input.pointer === 'laser' ? ('laser' as const) : ('spotlight' as const),
           },
         }
       : {}),
     op: boardOps[name],
     label: name === 'wb_draw_text' ? Array.from(label).slice(0, 24).join('') : label,
-    seq:
-      !failed && details.ok !== false && typeof details.lastSeq === 'number'
-        ? details.lastSeq
-        : null,
+    seq: !failed && details.ok !== false && typeof seq === 'number' ? seq : null,
   };
 }
 const runEvents = new Set([
@@ -148,6 +158,28 @@ function record(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
+function sourceReplyId(value: unknown, inputId: number | undefined, through: number) {
+  if (typeof value !== 'string' || !/^turn-[1-9]\d*$/.test(value) || inputId === undefined) return;
+  const seq = Number(value.slice(5));
+  if (seq >= inputId && seq <= through) return value;
+}
+
+export function mentorQuizClosing(
+  quizId: string,
+  at: number,
+  text: string,
+): LearningConversationEntry {
+  const id = `quiz-${quizId}`;
+  return {
+    id,
+    at,
+    quizClosingId: quizId,
+    speaker: 'mentor',
+    status: 'succeeded',
+    parts: [{ kind: 'text', id, text }],
+  };
+}
+
 /** Fold durable Pi snapshots in content order, sharing the host's presentation components. */
 export function projectConversation(
   events: PersistedAgentSessionEvent[],
@@ -161,8 +193,18 @@ export function projectConversation(
   let attempt: number | undefined;
   let messageId: number | undefined;
   let inputId: number | undefined;
+  let openingInput: number | undefined;
+  let retryCommandId: string | undefined;
+  let continuation: string | undefined;
+  let awaitingContinuation = false;
+  let sourceReply: string | undefined;
+  let pausedByLearner = false;
+  let displayCursor: ReplyDisplayCursor | undefined;
+  let turnSeq: number | undefined;
   const blocks = new Map<number, Extract<Part, { kind: 'text' | 'thinking' }>>();
   const tools = new Map<string, ToolPart>();
+  const supersededCursors = new Map<number, ReplyDisplayCursor>();
+  const visiblePartIds = new Map<number, Set<string>>();
   const questions = reviewQuestions(events);
   const settleThinking = (ts: number) => {
     for (const part of blocks.values())
@@ -186,9 +228,14 @@ export function projectConversation(
   const getAssistant = (event: Pick<PersistedAgentSessionEvent, 'id' | 'ts'>) => {
     if (!assistant) {
       assistant = {
-        id: `turn-${event.id}`,
+        id: continuation ?? sourceReply ?? `turn-${event.id}`,
         at: event.ts,
         inputId,
+        ...(openingInput !== undefined && inputId === openingInput && { stageOpening: true }),
+        ...(retryCommandId && { retryCommandId }),
+        ...(continuation && { continuationStart: 0 }),
+        ...(pausedByLearner && { pausedByLearner: true }),
+        ...(displayCursor && { displayCursor }),
         speaker: role,
         status: 'running',
         parts: [],
@@ -227,12 +274,50 @@ export function projectConversation(
       data.pblInputId > 0
     )
       inputId = data.pblInputId;
-    if (data.pblContentOmitted) getAssistant(event).omitted = true;
+    if (inputId !== undefined && data.pblSupersededCursor) {
+      supersededCursors.set(inputId, data.pblSupersededCursor as ReplyDisplayCursor);
+      if (Array.isArray(data.pblVisibleParts))
+        visiblePartIds.set(inputId, new Set(data.pblVisibleParts));
+    }
+    if (
+      typeof data.pblHiddenFrom === 'number' &&
+      event.id >= data.pblHiddenFrom &&
+      runEvents.has(event.type)
+    )
+      continue;
+    // History pages can start on either side of the control event. The query supplies
+    // only the surrounding retry from this input; earlier worker attempts keep their IDs.
+    sourceReply = sourceReplyId(data.pblSourceReply, inputId, event.id);
+    const receipt = record(data.pblContinuation);
+    const resumed = sourceReplyId(receipt.replyId, inputId, event.id);
+    if (resumed && typeof receipt.commandId === 'string' && receipt.commandId) {
+      continuation = resumed;
+      retryCommandId = receipt.commandId;
+      displayCursor = (receipt.displayCursor as ReplyDisplayCursor | null) ?? undefined;
+    }
+    if (typeof data.pblPausedTurn === 'number') {
+      pausedByLearner = true;
+      displayCursor = (data.pblDisplayCursor as ReplyDisplayCursor | null) ?? undefined;
+    }
+    if (
+      event.type === 'pbl_quiz_passed' &&
+      typeof data.text === 'string' &&
+      typeof data.quizId === 'string'
+    ) {
+      entries.push(mentorQuizClosing(data.quizId, event.ts, data.text));
+      continue;
+    }
     if (event.type === 'pbl_stage_entered') {
       settle(event.ts);
       assistant = undefined;
       attempt = undefined;
       inputId = undefined;
+      retryCommandId = undefined;
+      continuation = undefined;
+      awaitingContinuation = false;
+      pausedByLearner = false;
+      displayCursor = undefined;
+      turnSeq = undefined;
       entries.push({
         id: `stage-${event.id}`,
         at: event.ts,
@@ -242,13 +327,67 @@ export function projectConversation(
       });
       continue;
     }
+    if (event.type === 'pbl_turn_paused') {
+      if (
+        (data.inputSeq === inputId && data.turnSeq === turnSeq && inputId !== undefined) ||
+        typeof data.pblPausedTurn === 'number'
+      ) {
+        pausedByLearner = true;
+        displayCursor = (data.pblDisplayCursor ?? data.displayCursor ?? undefined) as
+          | ReplyDisplayCursor
+          | undefined;
+        const stopped =
+          assistant ??
+          entries.findLast(
+            (entry) => entry.speaker === role && entry.inputId === inputId && !entry.boundary,
+          );
+        if (stopped) {
+          stopped.pausedByLearner = true;
+          stopped.displayCursor = displayCursor;
+        }
+      }
+      continue;
+    }
+    if (event.type === 'pbl_turn_retried') {
+      turnSeq = event.id;
+      retryCommandId =
+        typeof data.pblRetryCommandId === 'string' ? data.pblRetryCommandId : undefined;
+      continuation =
+        retryCommandId && data.pblContinueInputId === inputId
+          ? sourceReplyId(data.pblContinueReplyId, inputId, event.id)
+          : undefined;
+      awaitingContinuation = !!continuation;
+      pausedByLearner = false;
+      displayCursor = continuation
+        ? ((data.displayCursor ?? receipt.displayCursor ?? undefined) as
+            | ReplyDisplayCursor
+            | undefined)
+        : undefined;
+      if (!retryCommandId) continue;
+      // Requeue can reset the worker's attempt counter. The durable control event
+      // separates the replies even if the prior worker left no session_end frame.
+      settle(event.ts);
+      if (assistant?.status === 'running')
+        assistant.status = data.previousStatus === 'cancelled' ? 'cancelled' : 'failed';
+      assistant = undefined;
+      attempt = undefined;
+      continue;
+    }
     if (event.type === 'user_message') {
       inputId = event.id;
+      openingInput = data.pblOpening === true ? event.id : undefined;
+      turnSeq = event.id;
+      continuation = undefined;
+      awaitingContinuation = false;
+      pausedByLearner = false;
+      displayCursor = undefined;
+      retryCommandId =
+        typeof data.pblRetryCommandId === 'string' ? data.pblRetryCommandId : undefined;
       settle(event.ts);
       if (assistant?.status === 'running') assistant.status = 'succeeded';
       assistant = undefined;
       attempt = undefined;
-      if (!data.pblOpening && typeof data.text === 'string')
+      if (!data.pblOpening && !data.pblRepairEvaluationId && typeof data.text === 'string')
         entries.push({
           id: `user-${event.id}`,
           inputId: event.id,
@@ -257,19 +396,22 @@ export function projectConversation(
           speaker: 'user',
           parts: [{ kind: 'text', id: `${event.id}`, text: data.text }],
         });
-      getAssistant(event);
+      const reply = getAssistant(event);
+      if (data.pblContentOmitted) reply.omitted = true;
       continue;
     }
     // Control-plane messages have attempt 0 (or the previous generation for
     // automatic openings). Their waiting turn belongs to the NEXT worker run.
     // Only run events can establish or interrupt an execution attempt.
     if (!runEvents.has(event.type)) continue;
+    awaitingContinuation = false;
     if (attempt !== undefined && event.attempt !== attempt) {
       settle(event.ts);
       if (assistant?.status === 'running') assistant.status = 'interrupted';
       assistant = undefined;
     }
     attempt = event.attempt;
+    if (data.pblContentOmitted) getAssistant(event).omitted = true;
     if (event.type === LEARNER_HANDOFF_EVENT) {
       appendQuestion(event);
       continue;
@@ -279,6 +421,15 @@ export function projectConversation(
       continue;
     }
     if (event.type === 'session_end' || event.type === 'session_interrupted') {
+      // A clean step-boundary handoff is not a failure: the previous step
+      // finished normally and another instance will continue. Keep the current
+      // assistant entry open so the continuation lands in the same reply.
+      if (
+        event.type === 'session_interrupted' &&
+        (data as { reason?: string }).reason === SESSION_INTERRUPT_REASONS.cleanHandoff
+      ) {
+        continue;
+      }
       settle(event.ts);
       getAssistant(event).status =
         event.type === 'session_interrupted'
@@ -286,6 +437,8 @@ export function projectConversation(
           : data.status === 'failed' || data.status === 'cancelled'
             ? data.status
             : 'succeeded';
+      if (data.status === 'cancelled' && pausedByLearner)
+        getAssistant(event).pausedByLearner = true;
       if (data.status === 'failed') getAssistant(event).failure = learningRunFailure(data.error);
       assistant = undefined;
       continue;
@@ -321,8 +474,17 @@ export function projectConversation(
         event.type === 'message_end' &&
         message.stopReason === 'stop' &&
         !content.some((block) => block?.type === 'toolCall');
+      let precedingBoardCalls: string[] = [];
       for (const [index, raw] of content.entries()) {
         const block = record(raw);
+        if (
+          block.type === 'toolCall' &&
+          typeof block.id === 'string' &&
+          typeof block.name === 'string' &&
+          Object.hasOwn(boardOps, block.name)
+        ) {
+          precedingBoardCalls.push(`tool-${event.attempt}-${block.id}`);
+        }
         if (block.type !== 'text' && block.type !== 'thinking') continue;
         const text = block.type === 'thinking' ? block.thinking : block.text;
         if (typeof text !== 'string' || !text) continue;
@@ -341,6 +503,10 @@ export function projectConversation(
               : { kind: 'text', id: `text-${messageId}-${index}`, messageId, text };
           blocks.set(index, part);
           getAssistant(event).parts.push(part);
+        }
+        if (part.kind === 'text' && precedingBoardCalls.length) {
+          part.afterBoardCalls = precedingBoardCalls;
+          precedingBoardCalls = [];
         }
         if (part.kind === 'thinking') {
           const timing = record(record(data.pblThinkingTimings)[index]);
@@ -382,6 +548,7 @@ export function projectConversation(
           tool = {
             kind: 'tool',
             id: `tool-${event.attempt}-${data.toolCallId}`,
+            ...(action === 'board' && { boardEventId: event.id }),
             name,
             action,
             status: 'running',
@@ -399,7 +566,13 @@ export function projectConversation(
               ? record(data.progress)
               : { kind: 'custom', data: data.partialResult };
         } else if (event.type === 'tool_execution_end') {
-          tool.result = data.result;
+          // A board read may also deliver the platform's layout guide to the model.
+          // The learner-facing tool card shows the saved board data.
+          const result = record(data.result);
+          tool.result =
+            name === 'wb_read' && !data.isError && record(result.details).ok === true
+              ? result.details
+              : data.result;
           tool.display = boardOps[name]
             ? boardDisplay(name, tool.args, data.result, !!data.isError)
             : (data.display ?? record(data.result).details);
@@ -434,14 +607,53 @@ export function projectConversation(
         terminalStatus === 'failed' || terminalStatus === 'cancelled'
           ? terminalStatus
           : 'succeeded';
-  } else if (!assistant && (terminalStatus === 'queued' || !entries.length)) {
-    // A queued retry may not have appended its start frame yet. Never animate its old reply.
+  } else if (
+    !assistant &&
+    (awaitingContinuation || terminalStatus === 'queued' || !entries.length)
+  ) {
+    // A worker can claim a continuation before its first frame is visible at this read cursor.
+    // Its waiting state belongs to the same reply, including during that running snapshot.
     const last = events.at(-1);
     getAssistant({ id: (last?.id ?? 0) + 1, ts: (last?.ts ?? 0) + 1 });
   }
   // History pages are cached independently. Keep canonical receipts until the
   // client merges pages, or an exact echo on this page can resurrect older drafts.
-  const visible = (history ? entries : deduplicateHandoffs(entries)).filter(
+  const joined = entries.some((entry) => entry.continuationStart !== undefined)
+    ? joinConversationFragments(entries)
+    : entries;
+  // Display cursors refer to the board call's place in the explanation. Its tool
+  // receipt can arrive after later prose, even when both share a single snapshot.
+  const ordered = joined.map(withBoardCallOrder);
+  const presented = ordered.flatMap((entry): LearningConversationEntry[] => {
+    if (entry.inputId === undefined || !entry.id.startsWith('turn-')) return [entry];
+    const cursor = supersededCursors.get(entry.inputId);
+    if (!cursor) return [entry];
+    const target = cursor.replyId.slice(cursor.replyId.lastIndexOf(':') + 1);
+    const admitted = visiblePartIds.get(entry.inputId);
+    // A page starting mid-reply temporarily names it after its first returned event.
+    // Earlier independent worker replies keep their identity and their full contents.
+    if (entry.id !== target && (!admitted || Number(entry.id.slice(5)) < Number(target.slice(5))))
+      return [entry];
+    const fragment = {
+      ...entry,
+      id: target,
+      pausedByLearner: true as const,
+      restingHandoff: undefined,
+      parts: admitted ? entry.parts.filter((part) => admitted.has(part.id)) : entry.parts,
+    };
+    if (
+      admitted &&
+      cursor.partId !== null &&
+      !fragment.parts.some((part) => part.id === cursor.partId)
+    ) {
+      // An earlier page can have wholly visible parts. A later page can be wholly unread.
+      return fragment.parts.length ? [{ ...fragment, displayCursor: undefined }] : [];
+    }
+    return [
+      { ...visibleThroughCursor(fragment, { ...cursor, replyId: target }), displayCursor: cursor },
+    ];
+  });
+  const visible = (history ? presented : deduplicateHandoffs(presented)).filter(
     (e) =>
       e.boundary ||
       e.omitted ||
@@ -530,7 +742,9 @@ export function boundConversation(
         }
       }
     }
-    entry.parts = kept.reverse();
+    kept.reverse();
+    Object.assign(entry, continuationOffset(entry, kept));
+    entry.parts = kept;
   }
   return entries;
 }

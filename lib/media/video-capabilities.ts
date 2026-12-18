@@ -12,10 +12,14 @@
  */
 
 import type {
+  VideoAspectRatio,
   VideoCapabilities,
   VideoGenerationOptions,
+  VideoOptionRule,
+  VideoOptionValues,
   VideoProviderConfig,
   VideoProviderId,
+  VideoResolution,
 } from './types';
 import { normalizeVideoOptions, VIDEO_PROVIDERS } from './video-providers';
 
@@ -57,12 +61,108 @@ export function hasVideoCapabilities(providerId: VideoProviderId): boolean {
 
 export type VideoOptionField = 'resolution' | 'aspectRatio' | 'duration';
 
+/**
+ * The option values one model takes, in one shape for a provider that
+ * declares `videoCapabilities` and for one that does not (`legacy`, read from
+ * its provider-wide `supported*` lists, which the legacy normalization adjusts
+ * to rather than enforces). For prompts and tool descriptions.
+ */
+export interface VideoOptionChoices {
+  source: VideoCapabilitySource;
+  /** Absent: the catalog lists no values for the field; any value passes unchanged. */
+  aspectRatios?: readonly VideoAspectRatio[];
+  resolutions?: readonly VideoResolution[];
+  /** A range of whole seconds (plus extras), or a legacy list of seconds. */
+  durations?: VideoCapabilities['durations'] | { values: readonly number[] };
+  /** The value an unset field gets, where one is known. */
+  defaults: { aspectRatio?: VideoAspectRatio; resolution?: VideoResolution; duration?: number };
+}
+
+function listed<T>(values: readonly T[] | undefined): readonly T[] | undefined {
+  return values && values.length > 0 ? values : undefined;
+}
+
+/**
+ * The option values a provider's model takes: its capabilities (by id, alias,
+ * then the provider's), or for a legacy provider its `supported*` lists, whose
+ * first value is what the legacy normalization gives an unset field.
+ */
+export function videoOptionChoices(providerId: VideoProviderId, model: string): VideoOptionChoices {
+  const provider = VIDEO_PROVIDERS[providerId];
+  if (!provider) return { source: 'legacy', defaults: {} };
+  const lookup = findVideoCapabilities(provider, model);
+  if (lookup.capabilities) {
+    const { aspectRatios, resolutions, durations, defaults } = lookup.capabilities;
+    return {
+      source: lookup.source,
+      aspectRatios,
+      resolutions,
+      durations,
+      defaults: { ...defaults },
+    };
+  }
+  const aspectRatios = listed(provider.supportedAspectRatios);
+  const resolutions = listed(provider.supportedResolutions);
+  const durations = listed(provider.supportedDurations);
+  return {
+    source: 'legacy',
+    ...(aspectRatios ? { aspectRatios } : {}),
+    ...(resolutions ? { resolutions } : {}),
+    ...(durations ? { durations: { values: durations } } : {}),
+    defaults: {
+      ...(aspectRatios ? { aspectRatio: aspectRatios[0] } : {}),
+      ...(resolutions ? { resolution: resolutions[0] } : {}),
+      ...(durations ? { duration: durations[0] } : {}),
+    },
+  };
+}
+
+/**
+ * `-1` is the duration extra the catalog uses for "let the model choose the
+ * length"; the catalog stores the value only, so its meaning is spelled out
+ * here for prompts and tool descriptions.
+ */
+function describeDurationExtra(value: number): string {
+  return value === -1 ? '-1 (the model chooses)' : String(value);
+}
+
+/**
+ * The values a field takes, as text for a prompt or a tool description, e.g.
+ * `16:9, 9:16, adaptive (the model chooses)`; undefined when the catalog
+ * lists none. Never names the provider or model.
+ */
+export function describeVideoOptionChoice(
+  field: VideoOptionField,
+  choices: VideoOptionChoices,
+): string | undefined {
+  if (field === 'aspectRatio') {
+    return choices.aspectRatios
+      ?.map((ratio) => (ratio === 'adaptive' ? 'adaptive (the model chooses)' : ratio))
+      .join(', ');
+  }
+  if (field === 'resolution') return choices.resolutions?.join(', ');
+  const durations = choices.durations;
+  if (!durations) return undefined;
+  if ('values' in durations) return `${durations.values.join(', ')} s`;
+  // A one-value range plus extras is a list of lengths, e.g. `5, 10 s`.
+  if (durations.min === durations.max) {
+    const extras = (durations.extra ?? []).map(describeDurationExtra);
+    return `${[String(durations.min), ...extras].join(', ')} s`;
+  }
+  const range = `whole seconds ${durations.min}–${durations.max}`;
+  return durations.extra?.length
+    ? `${range}, or ${durations.extra.map(describeDurationExtra).join(', ')}`
+    : range;
+}
+
 export interface VideoOptionIssue {
   field: VideoOptionField;
   /** The value the request named. */
   value: unknown;
   /** The values the model accepts for this field, as text. */
   supported: string;
+  /** For a combination limit: the values that limit this field, as text. */
+  when?: string;
 }
 
 const FIELD_LABELS: Record<VideoOptionField, string> = {
@@ -81,7 +181,7 @@ function describeIssues(issues: readonly VideoOptionIssue[]): string {
   return issues
     .map(
       (issue) =>
-        `${FIELD_LABELS[issue.field]} ${describeValue(issue.value)} is not supported (supported: ${issue.supported})`,
+        `${FIELD_LABELS[issue.field]} ${describeValue(issue.value)} is not supported${issue.when ? ` with ${issue.when}` : ''} (supported: ${issue.supported})`,
     )
     .join('; ');
 }
@@ -112,6 +212,10 @@ export class UnsupportedVideoOptionsError extends Error {
 }
 
 function supportedDurations(durations: VideoCapabilities['durations']): string {
+  // A one-value range plus extras is a list of lengths, e.g. `5, 10 s`.
+  if (durations.min === durations.max) {
+    return `${[durations.min, ...(durations.extra ?? [])].join(', ')} s`;
+  }
   const range = `${durations.min}–${durations.max} s in whole seconds`;
   return durations.extra?.length ? `${range}, or ${durations.extra.join(', ')}` : range;
 }
@@ -121,9 +225,39 @@ function isUnset(value: unknown): value is null | undefined {
 }
 
 /**
+ * The combination limits the resolved options break. Checked after the
+ * defaults are filled in, so a rule also sees a value the request left unset.
+ */
+function ruleIssues(
+  rules: readonly VideoOptionRule[],
+  values: VideoOptionValues,
+): VideoOptionIssue[] {
+  const issues: VideoOptionIssue[] = [];
+  for (const rule of rules) {
+    const when = Object.entries(rule.when) as [VideoOptionField, string | number][];
+    if (!when.every(([field, value]) => values[field] === value)) continue;
+    const condition = when.map(([field, value]) => `${FIELD_LABELS[field]} ${value}`).join(' and ');
+    for (const [field, allowed] of Object.entries(rule.allow) as [
+      VideoOptionField,
+      readonly (string | number)[],
+    ][]) {
+      if (allowed.includes(values[field])) continue;
+      issues.push({
+        field,
+        value: values[field],
+        supported: field === 'duration' ? `${allowed.join(', ')} s` : allowed.join(', '),
+        when: condition,
+      });
+    }
+  }
+  return issues;
+}
+
+/**
  * Resolve options against capabilities: an unset (`undefined` or `null`)
  * field gets the default; any other value must be one the capabilities list.
- * Throws when a value is not accepted.
+ * The filled-in options must then meet the capabilities' combination rules.
+ * Throws when a value or a combination is not accepted.
  */
 export function resolveVideoOptions(
   capabilities: VideoCapabilities,
@@ -167,12 +301,18 @@ export function resolveVideoOptions(
     throw new UnsupportedVideoOptionsError(identity.providerId, identity.model, issues);
   }
 
-  return {
+  const resolved = {
     ...options,
     resolution: isUnset(resolution) ? defaults.resolution : options.resolution,
     aspectRatio: isUnset(aspectRatio) ? defaults.aspectRatio : options.aspectRatio,
     duration: isUnset(duration) ? defaults.duration : options.duration,
   };
+  // Each field holds one of its listed values now, so the rules see real values.
+  const broken = ruleIssues(capabilities.rules ?? [], resolved as VideoOptionValues);
+  if (broken.length > 0) {
+    throw new UnsupportedVideoOptionsError(identity.providerId, identity.model, broken);
+  }
+  return resolved;
 }
 
 export interface ValidatedVideoOptions {

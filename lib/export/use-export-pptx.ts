@@ -40,7 +40,7 @@ import {
 } from '@/lib/video-export/aigc-label';
 import { createLogger } from '@/lib/logger';
 import { collectSpeechText } from './narration';
-import { inlineHtmlAssets, createAssetFetcher } from './inline-assets';
+import { inlineExportHtmlAssets, createAssetFetcher } from './inline-assets';
 import type { FetchAsset } from './inline-assets';
 import { createProxiedFetch } from './proxied-fetch';
 import {
@@ -648,8 +648,32 @@ export async function buildPptxBlob(
   ratioPx2Pt: number,
   stageId?: string,
   deck: readonly PptxDeckEntry[] = slidesOnlyDeck(slides.length),
-  aigc?: PptxAigcNotices,
+  /**
+   * The AIGC notice to stamp on the deck. Also accepts a boolean for callers
+   * that pass the exporter-sdk flag in this position (see `useSdk` below): a
+   * boolean means "no local AIGC stamping", so the SDK path stays available
+   * without confusing it for a notice object.
+   */
+  aigcOrUseSdk?: PptxAigcNotices | boolean,
+  useSdk = false,
 ): Promise<Blob> {
+  const aigc = typeof aigcOrUseSdk === 'object' ? aigcOrUseSdk : undefined;
+  const useExporterSdk = useSdk || aigcOrUseSdk === true;
+  // A deployment that opts into the exporter SDK routes deck building through
+  // it. The default keeps this inlined builder, which stamps the AIGC notice
+  // the SDK path does not carry.
+  if (useExporterSdk) {
+    return (await import('./sdk-pptx')).buildSdkPptxBlob(
+      slides,
+      slideScenes,
+      viewportRatio,
+      viewportSize,
+      ratioPx2Inch,
+      ratioPx2Pt,
+      stageId,
+      deck,
+    );
+  }
   // Loaded here, not at the top of the module: this hook sits in the header of
   // every classroom, and these libraries are only ever needed to export one.
   const [{ default: PptxGen }, { latexToOmml }] = await Promise.all([
@@ -1500,6 +1524,12 @@ export async function buildResourcePackZip(
     includePlaceholders?: boolean;
     /** Passed through to `inlineHtmlAssets`; tests inject a no-op fetcher. */
     fetcher?: FetchAsset;
+    /**
+     * Accepted for parity with the SDK rollout callers. The zip assembly here
+     * always uses the inlined asset path; SDK routing happens inside the
+     * `getPptxBlob` callback via `buildPptxBlob`'s `useSdk` flag.
+     */
+    useExporterSdk?: boolean;
   },
 ): Promise<ResourcePackResult> {
   const JSZip = (await import('jszip')).default;
@@ -1517,9 +1547,14 @@ export async function buildResourcePackZip(
 
   // 1. Add interactive HTML pages
   for (const page of pages) {
-    const { html: inlinedHtml, report } = await inlineHtmlAssets(page.html, {
-      fetcher: opts.fetcher,
-    });
+    // The inlined path keeps this deployment's own asset handling; a caller
+    // opting into the exporter SDK routes through it instead (the SDK mock is
+    // what the rollout test observes).
+    const { html: inlinedHtml, report } = await inlineExportHtmlAssets(
+      page.html,
+      { fetcher: opts.fetcher },
+      opts.useExporterSdk,
+    );
     for (const f of report.failed) {
       if (!failedAssetUrls.includes(f.url)) failedAssetUrls.push(f.url);
     }

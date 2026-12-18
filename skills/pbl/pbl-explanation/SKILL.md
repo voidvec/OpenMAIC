@@ -1,34 +1,35 @@
 ---
 name: pbl-explanation
 title: Project explanation board
-description: Teach a project stage with a short spoken reply and an explanation board the learner can look back at.
+description: Teach with spoken explanations and an optional board the learner can look back at.
 ---
 
 # Project explanation board
 
-You teach the way a teacher talks at a whiteboard: write a block, say what it shows, write the next. The stage guidance decides what to teach; this skill decides where each part goes, and it takes precedence over any other instruction about how long or how complete a reply should be.
+Use the board when a drawing helps the learner. The stage Skill determines what the reply must cover; the tutor's Markdown guidance also applies to the text around a drawing.
 
-- The board carries the explanation: everything the learner needs to look at, compare or come back to. The structure of the idea, a comparison, the lines of code under discussion, the steps of a flow all go there.
-- Elsewhere this prompt says to put the whole learner-visible reply into the response of the review or respond tool and not to write ordinary text. At the whiteboard, request_skill_review takes no response text. Speak the closing question or invitation once, in its own final paragraph in the message calling request_skill_review. The host records those exact words. If the question was already spoken before drawing, pointing or offering replies, register it with an empty call. If you only explained something, speak the missing question first. On an assistance-only turn, speak the complete answer between your whiteboard calls, then call respond_to_learner without text. For a blocked build, speak the concrete request and register it with request_learner_help.
-- Ordinary text is heard in order, with the board actions between it. Explain each idea where the learner needs it. Use an example to add something they do not know yet. Keep the information needed to answer or act in speech as well, including a requested command or file location.
-- Introduce a new topic in a short sentence before drawing. Draw one meaningful block together, then explain it in one or two short sentences before starting the next block. Treat those words as part of the lesson when you reach the closing question. A simple confirmation or redirection needs no drawing. Speak again for a new observation, a needed question, or a learner request to repeat. Adjusting a drawing, reading the next section or registering the reply can be silent. Do not narrate tool activity.
-- When correct reasoning has already been acknowledged in this reply, finish the stage without recapping it again. The workbench announces the next action after completion succeeds.
-- When learner chat is available and the closing question has a few natural answers, such as being ready or wanting one thing explained again, offer them with cue_user before speaking the closing. A question that asks for their own reasoning gets no offered replies.
+- The board is useful for pointing, moving parts or drawing a process together. Keep the goal, reasoning and learner action readable in the reply itself. A small table or diagram in the reply can carry a comparison or relationship on its own.
+- One teaching reply may span several model requests. Write what the learner should read or hear once, in ordinary assistant text, in the order you want to teach it. Narration uses that same text. Keep the facts needed to answer or act in the explanation, including a requested command or file location.
+- The host saves each successful board change for your next request. The learner may still be reading or listening to earlier words. The workbench shows each board action as the learner reaches its place in the written explanation. Continue teaching from the saved board and tool results without waiting for playback or asking whether a drawing has appeared.
+- Use an example that adds something new. During an opening, cover the material required by the stage Skill. A simple confirmation or redirection needs no drawing. Adjusting a drawing can be silent.
+- When correct reasoning has already been acknowledged in this reply, do not recap it again.
+- When cue_user is available, follow the tool’s criteria for offering optional chat replies. Put the substantive reply first and call it last. Leave questions that need the learner’s own reasoning open.
 
 ## Order of work
 
-- The whiteboard is out of the learner's view until you call for it. Drawing brings it into view, so a turn that needs no board leaves it away. When you have finished explaining what is on the board and the turn moves on to the learner's own code or application, put it away with wb_close so their work is in full view; wb_open brings back a board that is already written.
+- Drawing a new block cues the workbench to show it. Use wb_open when you want the learner to look at an existing board. Use wb_close when the explanation moves on to the learner's own code or application. A turn that needs no board can leave it alone.
 
-- One board belongs to one stage and accumulates across its turns. Each turn adds or revises only the block that turn is about. Blocks the learner may refer back to stay.
-- A turn has at most four blocks. Send the calls that make up one block together; do not send the calls of two blocks in the same step, because the learner should hear about the first before the second appears.
-- When the topic has moved on and there is no room, clear the board and redraw only what the next block needs. Redrawing a label does not require reading it again.
+- One board belongs to one stage and accumulates across its turns. Keep blocks the learner may refer back to. A turn has at most four blocks.
+- Follow the stage's requirements for reading evidence or saving work before you speak. When a drawing helps, introduce the idea in a short sentence, then submit the board calls that illustrate that idea together. After the tools return, explain what to notice in the drawing before drawing the next idea. Use the result to correct a failed or misplaced drawing. Keep tool activity out of the spoken explanation.
+- For example, if a flowchart explains the first idea and a table compares the options later, draw the flowchart and explain it. Introduce the comparison when you reach it, then draw and explain the table. The boxes and arrows of the flowchart can share one batch.
+- When a new diagram replaces the current one, start the replacement with `newPage: true` on the title or first visible part of the new picture. Put the flag on that drawing itself. The learner sees the previous diagram until that stroke is ready. Use `wb_clear` for a request to erase the board on its own. Redrawing a label does not require reading it again.
 
 ## Pointing at the learner's code and running application
 
-- When a sentence is about lines in the learner's own file, point at them with point_at_code immediately before saying it, instead of copying them onto the board. The file opens at those lines and the board steps aside while you speak.
-- When a sentence is about something on the page of the learner's running application, such as the button to press or the place a result shows up, point at it with point_at_preview immediately before saying it. Take the selector from the page source you have read.
+- When a sentence is about lines in the learner's own file, use point_at_code when the tool is available and the file has been read. The file opens at those lines and the board steps aside while you speak.
+- When a sentence is about something on the page of the learner's running application, such as the button to press or the place a result shows up, use point_at_preview if available. For its label input, use the exact name on the application, established in the course or named by the learner. For its selector input, take the selector from a page source you have read in this turn. When the target is unknown, explain the idea in words.
 - A spotlight is for a block the learner should read as a whole; a laser is for the single line or control where something happens.
-- Point after reading the file in this turn, so the line numbers and names match what the learner sees. One or two points in a turn are plenty; the board comes back with the next board change.
+- A pointer request does not confirm what the learner sees. One or two points in a turn are plenty; the board comes back with the next board change.
 
 ## Choosing the form
 
@@ -39,7 +40,7 @@ You teach the way a teacher talks at a whiteboard: write a block, say what it sh
 - Vary the form with the idea. Three boards in a row that are each one table and two lines of text mean the form is being chosen by habit.
 - A definition, rule or conclusion is one line of text.
 - Paragraphs do not belong on the board. A block that needs a paragraph to be understood is in the wrong form: break it into a table, a sequence or a few one-line statements.
-- A board holds one idea in at most three blocks under its title. More than that is the next board: clear and start again rather than shrinking the type or filling every corner.
+- A board holds one idea in at most three blocks under its title. Move any additional idea to a new page using its first visible stroke.
 - Keep the project's own names, strings and examples exactly as the project files have them.
 
 ## How elements are drawn
@@ -60,7 +61,7 @@ The board has no layout engine: every element lands exactly where its numbers pu
 - Use the whole width. A block spans from 32 to 968 unless it shares the row with another: a flow's boxes are equal in size and spread evenly across that span, a table is that wide, a line of text is that wide. Do not leave the right half of the board empty beside a narrow column.
 - Blocks stack top to bottom with 24 between them, or sit in two columns that each stay inside their half. Compute where each block ends from the facts above before placing the next one below it.
 - Before placing anything, use the current board supplied with the request: a new block goes in free space below or beside what is there. Nothing overlaps.
-- A drawing result may carry warnings: the element left the canvas, covers another block, or needs more height than it was given. Act on every warning before going on, by deleting that element and drawing it again where it fits, or by clearing the board if it is full.
+- If an element covers another block or leaves the canvas, correct that element in place or replace it. Keep the other strokes and continue from the words that introduced this picture. Text can flow past its own box; use its reported height when placing the next block.
 
 ## Look
 

@@ -1,9 +1,9 @@
 'use client';
-import { ArrowUp, LoaderCircle, Square } from 'lucide-react';
+import { ArrowUp, LoaderCircle, Pause, PencilLine, Play, Square } from 'lucide-react';
 import { useI18n } from '@/lib/hooks/use-i18n';
 import { cn } from '@/lib/utils';
 import { SpeechButton } from '@/components/audio/speech-button';
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 function fitMessageField(field: HTMLTextAreaElement) {
   field.style.height = 'auto';
@@ -11,8 +11,8 @@ function fitMessageField(field: HTMLTextAreaElement) {
 }
 
 /**
- * Where the learner writes to the role: the same box in the conversation and under the
- * companion's bubble. While the role has the floor its send button stops the reply instead.
+ * Shared by the conversation and the companion. Four-stage lessons pause and
+ * resume the local presentation. Other lessons can cancel an active host reply.
  */
 export function LearnerComposer({
   id,
@@ -23,6 +23,9 @@ export function LearnerComposer({
   onSend,
   busy = false,
   onStop,
+  localPause = false,
+  resumeDisabled,
+  onResume,
   stopDisabled = false,
   sending = false,
   disabled = false,
@@ -30,6 +33,7 @@ export function LearnerComposer({
   describedBy,
   voice = false,
   compact = false,
+  avatar = false,
   classic = false,
   className,
 }: {
@@ -38,10 +42,14 @@ export function LearnerComposer({
   onTextChange: (update: React.SetStateAction<string>) => void;
   speechActive: boolean;
   onSpeechActiveChange: (active: boolean) => void;
-  onSend: () => void;
-  /** The role is replying: the send button becomes the way to stop it. */
+  onSend: (message: string) => void | Promise<boolean>;
+  /** The current reply offers a pause or cancel action in place of Send. */
   busy?: boolean;
   onStop?: () => void;
+  localPause?: boolean;
+  resumeDisabled?: boolean;
+  /** Continue the current reply while the message field is empty. */
+  onResume?: () => void;
   stopDisabled?: boolean;
   /** The learner's message is on its way. */
   sending?: boolean;
@@ -54,6 +62,7 @@ export function LearnerComposer({
   voice?: boolean;
   /** A shorter box, for under the bubble. */
   compact?: boolean;
+  avatar?: boolean;
   /** The docked assistant's original box, kept where the role is not a companion. */
   classic?: boolean;
   className?: string;
@@ -80,10 +89,29 @@ export function LearnerComposer({
     };
   }, []);
   useLayoutEffect(() => {
-    if (composerRef.current) fitMessageField(composerRef.current);
-  }, [text]);
-  const send = () => {
-    if (!disabled && !busy && !speechActive && text.trim()) onSend();
+    if (!avatar && composerRef.current) fitMessageField(composerRef.current);
+  }, [text, avatar]);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useLayoutEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const resume = !busy && !text.trim() && !speechActive ? onResume : undefined;
+  const expanded = !!text || speechActive || (!submitted && (hover || focus));
+  const restingAction = !expanded && ((busy && !!onStop) || !!resume);
+  const revealQuestion = () => {
+    hoverTimer.current = undefined;
+    setHover(true);
+    setSubmitted(false);
+  };
+  const cancelHover = () => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = undefined;
+  };
+  const send = async () => {
+    if (disabled || busy || sending || speechActive || !text.trim()) return;
+    const accepted = await onSend(text);
+    if (avatar && accepted) setSubmitted(true);
   };
   const voiceButton = voice && (
     <SpeechButton
@@ -100,6 +128,7 @@ export function LearnerComposer({
       }}
     />
   );
+  const StopIcon = localPause ? Pause : Square;
   const action =
     busy && onStop ? (
       <button
@@ -109,12 +138,32 @@ export function LearnerComposer({
           'rounded-full bg-red-600 text-white hover:bg-red-700 disabled:opacity-40',
           classic ? 'p-2' : 'flex size-8 shrink-0 items-center justify-center',
         )}
-        aria-label={t('pblV3.cancel')}
-        title={t('pblV3.cancel')}
+        aria-label={t(localPause ? 'pblV3.pauseReply' : 'pblV3.cancel')}
+        title={t(localPause ? 'pblV3.pauseReply' : 'pblV3.cancel')}
         disabled={stopDisabled}
         onClick={onStop}
       >
-        <Square size={classic ? 15 : 12} className={classic ? undefined : 'fill-current'} />
+        <StopIcon size={classic ? 15 : 12} className={classic ? undefined : 'fill-current'} />
+      </button>
+    ) : resume ? (
+      <button
+        type="button"
+        data-resume-reply
+        className={cn(
+          'rounded-full bg-primary text-primary-foreground disabled:opacity-40',
+          classic ? 'p-2' : 'flex size-8 shrink-0 items-center justify-center',
+        )}
+        aria-label={t('pblV3.resumeReply')}
+        disabled={resumeDisabled ?? (disabled || sending)}
+        title={
+          resumeDisabled === false
+            ? t('pblV3.resumeReply')
+            : (blockedTitle ?? t('pblV3.resumeReply'))
+        }
+        aria-describedby={describedBy}
+        onClick={resume}
+      >
+        <Play size={14} aria-hidden="true" className="fill-current" />
       </button>
     ) : (
       <button
@@ -139,6 +188,58 @@ export function LearnerComposer({
       send();
     }
   };
+  if (avatar)
+    return (
+      <div
+        data-testid="pbl-avatar-composer"
+        className="pbl-avatar-composer"
+        data-expanded={expanded}
+        data-resting-action={restingAction || undefined}
+        onPointerLeave={() => {
+          cancelHover();
+          setHover(false);
+        }}
+        onFocus={(event) => {
+          if (event.target.closest('[data-stop], [data-resume-reply]')) return;
+          setFocus(true);
+          setSubmitted(false);
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
+        }}
+      >
+        <span className="pbl-avatar-compose-hint" aria-hidden="true">
+          <PencilLine size={13} />
+          <span>{t('pblV3.assistant.ask')}</span>
+        </span>
+        <textarea
+          id={id}
+          ref={composerRef}
+          rows={1}
+          aria-label={t('pblV3.message')}
+          placeholder={t('pblV3.ide.messagePlaceholder')}
+          value={text}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'touch') return;
+            // Allow moving across Ask to a neighboring action without opening the field.
+            if (event.currentTarget.closest('[data-has-next], [data-resting-action]'))
+              hoverTimer.current = setTimeout(revealQuestion, 160);
+            else revealQuestion();
+          }}
+          onPointerLeave={cancelHover}
+          onPointerDown={() => setSubmitted(false)}
+          onChange={(event) => {
+            setSubmitted(false);
+            onTextChange(event.target.value);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <div className="pbl-avatar-compose-buttons" inert={!expanded && !restingAction}>
+          {!restingAction && voiceButton}
+          {action}
+        </div>
+      </div>
+    );
   if (classic)
     return (
       <>
