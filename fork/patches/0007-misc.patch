@@ -612,10 +612,10 @@ index 0796f260b..39a2169a4 100644
        setTTSMuted: (muted) => set({ ttsMuted: muted }),
 diff --git a/scripts/fork-patches.mjs b/scripts/fork-patches.mjs
 new file mode 100644
-index 000000000..0f4e8be5e
+index 000000000..925cee9a4
 --- /dev/null
 +++ b/scripts/fork-patches.mjs
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,297 @@
 +#!/usr/bin/env node
 +/**
 + * Fork patch series.
@@ -754,12 +754,18 @@ index 000000000..0f4e8be5e
 +}
 +
 +function cmdExport() {
++  // .workbuddy holds the scratch worktree (a nested repo, which `add -A`
++  // would otherwise record as a gitlink) and local scratch files. Reset the
++  // path after staging instead of excluding it in the pathspec: `git add`
++  // refuses a negative pathspec that names an ignored directory.
 +  git(['add', '-A', '--', '.']);
++  git(['reset', '-q', '--', '.workbuddy'], { allowFail: true });
 +  const changed = out(['diff', '--cached', '--name-only', UPSTREAM])
 +    .split('\n')
 +    .map((line) => line.trim())
 +    .filter(Boolean)
-+    .filter((file) => !file.startsWith(`${PATCH_DIR}/`));
++    .filter((file) => !file.startsWith(`${PATCH_DIR}/`))
++    .filter((file) => !file.startsWith('.workbuddy/'));
 +
 +  const grouped = new Map(GROUPS.map((group) => [group.name, []]));
 +  grouped.set('misc', []);

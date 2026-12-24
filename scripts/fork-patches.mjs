@@ -137,8 +137,11 @@ function listPatches() {
 
 function cmdExport() {
   // .workbuddy holds the scratch worktree (a nested repo, which `add -A`
-  // would otherwise record as a gitlink) and local scratch files.
-  git(['add', '-A', '--', '.', ':(exclude).workbuddy']);
+  // would otherwise record as a gitlink) and local scratch files. Reset the
+  // path after staging instead of excluding it in the pathspec: `git add`
+  // refuses a negative pathspec that names an ignored directory.
+  git(['add', '-A', '--', '.']);
+  git(['reset', '-q', '--', '.workbuddy'], { allowFail: true });
   const changed = out(['diff', '--cached', '--name-only', UPSTREAM])
     .split('\n')
     .map((line) => line.trim())
