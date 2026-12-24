@@ -118,6 +118,24 @@ describe('exporter SDK rollout', () => {
     },
   );
 
+  it('keeps the brand generator and AIGC notices on the SDK HTML path', async () => {
+    const branded = await buildStandaloneHtmlExport(stage, scenes, {
+      strings,
+      lang: 'zh-CN',
+      fetchAsset: async () => '',
+      useExporterSdk: true,
+      generator: '智造学堂',
+      aigc: { label: '本内容由 AI 生成', provider: '智造学堂', contentId: 'stage-1' },
+    });
+    const html = await branded.blob.text();
+    expect(html).toContain('<meta name="generator" content="智造学堂">');
+    expect(html).toContain('<meta name="ai-generated" content="true">');
+    expect(html).toContain('<meta name="aigc:provider" content="智造学堂">');
+    expect(html).toContain('<meta name="aigc:content-id" content="stage-1">');
+    expect(html).toContain('data-testid="aigc-label"');
+    expect(html).not.toContain('<meta name="generator" content="OpenMAIC">');
+  });
+
   it('preserves the app error for an oversized SDK HTML archive', async () => {
     await expect(
       buildStandaloneHtmlExport(stage, scenes, {
