@@ -44,7 +44,6 @@ CREATE TABLE IF NOT EXISTS export_deliveries (
   status TEXT NOT NULL DEFAULT 'pending',
   detail TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
-  revision INTEGER NOT NULL DEFAULT 1,
   next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
