@@ -136,12 +136,15 @@ function listPatches() {
 }
 
 function cmdExport() {
-  git(['add', '-A', '--', '.']);
+  // .workbuddy holds the scratch worktree (a nested repo, which `add -A`
+  // would otherwise record as a gitlink) and local scratch files.
+  git(['add', '-A', '--', '.', ':(exclude).workbuddy']);
   const changed = out(['diff', '--cached', '--name-only', UPSTREAM])
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-    .filter((file) => !file.startsWith(`${PATCH_DIR}/`));
+    .filter((file) => !file.startsWith(`${PATCH_DIR}/`))
+    .filter((file) => !file.startsWith('.workbuddy/'));
 
   const grouped = new Map(GROUPS.map((group) => [group.name, []]));
   grouped.set('misc', []);
