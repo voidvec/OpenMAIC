@@ -174,6 +174,7 @@
     "videoQueued": "Na fila de renderização...",
     "videoQueuePosition": "Na fila, posição {{position}}",
     "videoWarnings": "{{assets}} recurso(s) ausente(s) e {{diagnostics}} problema(s) no relatório de exportação.",
+    "videoSkippedClips": "Não foi possível incluir {{count}} clipe(s) de vídeo; esses slides mantêm a imagem estática e a narração.",
     "videoMp4Success": "Vídeo renderizado",
     "videoServiceUnavailable": "Serviço de renderização não configurado — o ZIP do projeto foi baixado para renderização local.",
     "videoResolution": "Resolução",
@@ -525,8 +526,6 @@
       "deckLabel": "Cenas",
       "moreActions": "Mais ações",
       "rename": "Renomear",
-      "sceneIncomplete": "Esta página tem conteúdo incompleto",
-      "sceneHasErrors": "Esta página contém erros",
       "addPage": "Adicionar página",
       "nextPage": "Próxima página",
       "prevPage": "Página anterior"
@@ -805,6 +804,29 @@
     "dock": {
       "elementRefHint": "Referências de elementos — escolha elementos para enviar na próxima mensagem",
       "globalTools": "Ferramentas globais"
+    },
+    "issues": {
+      "buttonLabel": "Problemas do curso",
+      "buttonLabelWithCount": "Problemas do curso ({{count}})",
+      "summary": "{{count}} problemas",
+      "summary_one": "{{count}} problema",
+      "summary_other": "{{count}} problemas",
+      "empty": "Nenhum problema encontrado neste curso.",
+      "goToPage": "Ver {{page}}",
+      "pageLabel": "Página {{index}} · {{title}}",
+      "untitledPage": "Página sem título",
+      "kind": {
+        "speechWithoutAudio": "A narração não tem áudio",
+        "mediaNotGenerated": "A imagem ou o vídeo não foi gerado",
+        "danglingCue": "Uma ação aponta para um elemento que não existe mais",
+        "emptyActions": "A página não tem ações",
+        "emptySpeech": "O texto da narração está vazio",
+        "unboundCue": "Uma ação não está vinculada a nenhum elemento",
+        "emptyDiscussion": "A discussão não tem tópico"
+      },
+      "fixWithAgent": "Corrigir com IA",
+      "fixPrefill": "Por favor corrija os problemas deste curso.",
+      "loadFailed": "Não foi possível verificar os problemas deste curso."
     }
   },
   "stage": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "Ainda não há anotações no quadro",
     "mobileEmptyHint": "Deduções, fórmulas e diagramas adicionados pelo professor aparecerão aqui",
     "zoomIn": "Aumentar zoom",
-    "zoomOut": "Diminuir zoom"
+    "zoomOut": "Diminuir zoom",
+    "copyAllText": "Copiar todo o texto",
+    "copySuccess": "Todo o texto copiado para a área de transferência",
+    "copyError": "Falha ao copiar o texto",
+    "copyEmpty": "Nenhum texto para copiar"
   },
   "quiz": {
     "title": "Questionário",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "Falha ao criar a pasta",
     "folderRenameFailed": "Falha ao renomear a pasta",
     "folderDeleteFailed": "Falha ao excluir a pasta",
+    "folderCoursesDeleteFailed": "{{deleted}} de {{total}} cursos excluídos; depois, um não pôde ser excluído. A pasta e os demais cursos continuam lá.",
     "moveFailed": "Falha ao mover o curso",
     "emptyFolderHint": "Esta pasta está vazia",
     "emptyLibraryHint": "Nenhum curso ainda — crie um acima ou importe um curso.",
+    "libraryUnavailable": "Não foi possível carregar os cursos",
+    "libraryRefreshFailed": "Não foi possível atualizar os cursos",
     "folderNameEmpty": "O nome da pasta não pode estar vazio",
     "deleteFolderOnly": "Excluir apenas a pasta",
     "deleteFolderAndCourses": "Excluir pasta e {{count}} curso",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "Provedor ASR",
     "asrLanguage": "Idioma de Reconhecimento",
     "browserNativeNote": "O ASR nativo do navegador não exige configuração e é totalmente gratuito",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "TTS compatível com OpenAI",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (Alibaba Cloud Bailian)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "Sem resultado de transcrição",
     "baseUrlOptional": "URL Base (opcional)",
     "defaultValue": "Padrão",
-    "voiceMarin": "Recomendada — Melhor Qualidade",
-    "voiceCedar": "Recomendada — Melhor Qualidade",
     "voiceAlloy": "Neutra, Equilibrada",
     "voiceAsh": "Firme, Profissional",
     "voiceBallad": "Elegante, Lírica",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "Nenhum texto extraído",
-          "description": "Nenhum texto utilizável foi extraído desta vez. Confira o conteúdo ou tente outro arquivo."
+          "description": "Nenhum texto utilizável. Tente outro arquivo"
         },
         "pptx_no_text": {
           "label": "Nenhum texto encontrado no PPTX",
-          "description": "Esta apresentação não contém texto editável nem notas do apresentador. Para slides que contêm apenas imagens, configure um serviço de documentos com suporte a OCR para PPTX."
+          "description": "Nenhum texto para extrair. Slides só com imagens exigem um serviço com OCR"
         },
         "processing_interrupted": {
           "label": "Análise não concluída",
@@ -2487,6 +2515,22 @@
           "description": "Este PDF tem {{pages}} páginas, acima do limite de análise de {{maxPages}} páginas. Divida o arquivo antes de enviar ou envie apenas os capítulos necessários.",
           "descriptionWithoutCount": "Este PDF ultrapassa o limite de análise de {{maxPages}} páginas. Divida o arquivo antes de enviar ou envie apenas os capítulos necessários.",
           "descriptionWithoutLimit": "Este PDF tem mais páginas do que o serviço de análise aceita. Divida o arquivo antes de enviar ou envie apenas os capítulos necessários."
+        },
+        "too_complex": {
+          "label": "Arquivo complexo demais",
+          "description": "Arquivo complexo demais. Divida-o e envie as partes"
+        },
+        "service_unreachable": {
+          "label": "Serviço de análise inacessível",
+          "description": "Serviço de análise inacessível. Tente novamente mais tarde"
+        },
+        "service_credentials": {
+          "label": "Problema de chave ou cota do serviço de análise",
+          "description": "Problema de chave ou cota do serviço de análise. Fale com o administrador"
+        },
+        "file_unreadable": {
+          "label": "Arquivo danificado ou protegido",
+          "description": "Arquivo danificado ou protegido. Envie outra cópia"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "Não há um serviço de análise configurado para este tipo de arquivo. Peça a um administrador para configurá-lo."
-      }
+      },
+      "parsedLocally": "Analisado localmente; páginas digitalizadas e fórmulas podem faltar"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "O servidor está temporariamente indisponível. Tente novamente em instantes.",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "Salas",
@@ -2610,7 +2654,7 @@
       "materialAttached": "Já está nesta conversa",
       "materialStaged": "Já está nesta mensagem",
       "materialsCapped": "Mostrando os primeiros {{count}} materiais — continue digitando para filtrar",
-      "materialUnavailableGuidance": "Não é possível anexar {{name}}. {{guidance}} Você pode gerenciá-lo na página da base de conhecimento."
+      "materialUnavailableGuidance": "Não é possível anexar {{name}}. Você pode gerenciá-lo na página da base de conhecimento. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

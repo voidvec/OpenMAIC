@@ -174,6 +174,7 @@
     "videoQueued": "Đang xếp hàng chờ kết xuất...",
     "videoQueuePosition": "Trong hàng đợi, vị trí {{position}}",
     "videoWarnings": "Thiếu {{assets}} tài nguyên và có {{diagnostics}} vấn đề trong báo cáo xuất.",
+    "videoSkippedClips": "Không thể đưa {{count}} đoạn video vào; các trang đó giữ hình tĩnh và lời giảng.",
     "videoMp4Success": "Đã kết xuất video",
     "videoServiceUnavailable": "Chưa cấu hình dịch vụ kết xuất — đã tải về tệp ZIP dự án để bạn kết xuất tại máy.",
     "videoResolution": "Độ phân giải",
@@ -554,8 +555,6 @@
       "deckLabel": "Các cảnh",
       "moreActions": "Thêm hành động",
       "rename": "Đổi tên",
-      "sceneIncomplete": "Trang này còn thiếu nội dung",
-      "sceneHasErrors": "Trang này có lỗi",
       "addPage": "Thêm trang",
       "nextPage": "Trang sau",
       "prevPage": "Trang trước"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "Tham chiếu phần tử — chọn phần tử để gửi kèm tin nhắn tiếp theo",
       "globalTools": "Công cụ chung"
+    },
+    "issues": {
+      "buttonLabel": "Vấn đề của bài học",
+      "buttonLabelWithCount": "Vấn đề của bài học ({{count}})",
+      "summary": "{{count}} vấn đề",
+      "summary_one": "{{count}} vấn đề",
+      "summary_other": "{{count}} vấn đề",
+      "empty": "Không tìm thấy vấn đề nào trong bài học này.",
+      "goToPage": "Đi tới {{page}}",
+      "pageLabel": "Trang {{index}} · {{title}}",
+      "untitledPage": "Trang chưa có tiêu đề",
+      "kind": {
+        "speechWithoutAudio": "Lời giảng chưa có âm thanh",
+        "mediaNotGenerated": "Ảnh hoặc video chưa được tạo",
+        "danglingCue": "Một hành động trỏ tới đối tượng không còn tồn tại",
+        "emptyActions": "Trang không có hành động nào",
+        "emptySpeech": "Lời giảng đang trống",
+        "unboundCue": "Một hành động chưa được gắn với đối tượng",
+        "emptyDiscussion": "Thảo luận chưa có chủ đề"
+      },
+      "fixWithAgent": "Sửa bằng AI",
+      "fixPrefill": "Hãy sửa các vấn đề trong khóa học này.",
+      "loadFailed": "Không kiểm tra được vấn đề của bài học này."
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "Chưa có nội dung trên bảng",
     "mobileEmptyHint": "Các bước suy luận, công thức và sơ đồ giáo viên thêm sẽ hiển thị ở đây",
     "zoomIn": "Phóng to",
-    "zoomOut": "Thu nhỏ"
+    "zoomOut": "Thu nhỏ",
+    "copyAllText": "Sao chép toàn bộ văn bản",
+    "copySuccess": "Đã sao chép toàn bộ văn bản vào khay nhớ tạm",
+    "copyError": "Sao chép văn bản thất bại",
+    "copyEmpty": "Không có văn bản để sao chép"
   },
   "quiz": {
     "title": "Câu đố",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "Không tạo được thư mục",
     "folderRenameFailed": "Không đổi được tên thư mục",
     "folderDeleteFailed": "Không xóa được thư mục",
+    "folderCoursesDeleteFailed": "Đã xóa {{deleted}}/{{total}} bài học, sau đó có bài học không xóa được. Thư mục và các bài học còn lại vẫn được giữ nguyên.",
     "moveFailed": "Không chuyển được bài học",
     "emptyFolderHint": "Thư mục này đang trống",
     "emptyLibraryHint": "Chưa có bài học nào — tạo mới ở trên hoặc nhập một bài học vào.",
+    "libraryUnavailable": "Không thể tải bài học",
+    "libraryRefreshFailed": "Không thể làm mới danh sách bài học",
     "folderNameEmpty": "Tên thư mục không được để trống",
     "deleteFolderOnly": "Chỉ xóa thư mục",
     "deleteFolderAndCourses": "Xóa thư mục và {{count}} bài học",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "Nhà cung cấp nhận dạng giọng nói",
     "asrLanguage": "Ngôn ngữ nhận dạng",
     "browserNativeNote": "Nhận dạng giọng nói của trình duyệt không cần cấu hình gì và hoàn toàn miễn phí",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "TTS tương thích OpenAI",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (Alibaba Cloud Bailian)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "Không có kết quả nào",
     "baseUrlOptional": "Địa chỉ gốc (không bắt buộc)",
     "defaultValue": "Mặc định",
-    "voiceMarin": "Khuyên dùng — chất lượng tốt nhất",
-    "voiceCedar": "Khuyên dùng — chất lượng tốt nhất",
     "voiceAlloy": "Trung tính, cân bằng",
     "voiceAsh": "Điềm đạm, chuyên nghiệp",
     "voiceBallad": "Thanh lịch, giàu nhạc điệu",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "Không trích xuất được văn bản",
-          "description": "Lần phân tích này không thu được văn bản có thể sử dụng. Hãy kiểm tra nội dung hoặc thử tệp khác."
+          "description": "Không có văn bản dùng được. Hãy thử tệp khác"
         },
         "pptx_no_text": {
           "label": "Không tìm thấy văn bản trong tệp PPTX",
-          "description": "Bản trình bày này không có văn bản có thể chỉnh sửa hoặc ghi chú của người thuyết trình. Với trang chiếu chỉ có hình ảnh, hãy cấu hình dịch vụ xử lý tài liệu hỗ trợ OCR cho PPTX."
+          "description": "Không có văn bản để trích xuất. Trang chiếu chỉ có hình ảnh cần dịch vụ hỗ trợ OCR"
         },
         "processing_interrupted": {
           "label": "Phân tích chưa hoàn tất",
@@ -2487,6 +2515,22 @@
           "description": "Tệp PDF này có {{pages}} trang, vượt quá giới hạn phân tích {{maxPages}} trang. Hãy chia nhỏ tệp rồi tải lên, hoặc chỉ tải lên các chương cần thiết.",
           "descriptionWithoutCount": "Tệp PDF này vượt quá giới hạn phân tích {{maxPages}} trang. Hãy chia nhỏ tệp rồi tải lên, hoặc chỉ tải lên các chương cần thiết.",
           "descriptionWithoutLimit": "Tệp PDF này có nhiều trang hơn mức dịch vụ phân tích chấp nhận. Hãy chia nhỏ tệp rồi tải lên, hoặc chỉ tải lên các chương cần thiết."
+        },
+        "too_complex": {
+          "label": "Tệp quá phức tạp",
+          "description": "Tệp quá phức tạp. Hãy chia nhỏ rồi tải lên"
+        },
+        "service_unreachable": {
+          "label": "Không kết nối được dịch vụ phân tích",
+          "description": "Không kết nối được dịch vụ phân tích. Hãy thử lại sau"
+        },
+        "service_credentials": {
+          "label": "Lỗi khóa hoặc hạn mức của dịch vụ phân tích",
+          "description": "Lỗi khóa hoặc hạn mức của dịch vụ phân tích. Hãy liên hệ quản trị viên"
+        },
+        "file_unreadable": {
+          "label": "Tệp bị hỏng hoặc được bảo vệ",
+          "description": "Tệp bị hỏng hoặc được bảo vệ. Hãy tải lên bản khác"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "Chưa cấu hình dịch vụ phân tích cho loại tệp này. Hãy nhờ quản trị viên cấu hình."
-      }
+      },
+      "parsedLocally": "Đã phân tích cục bộ; trang quét và công thức có thể bị thiếu"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "Máy chủ tạm thời không khả dụng. Vui lòng thử lại sau giây lát.",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "Lớp học",
@@ -2610,7 +2654,7 @@
       "materialAttached": "Đã có trong cuộc trò chuyện này",
       "materialStaged": "Đã có trong tin nhắn này",
       "materialsCapped": "Đang hiện {{count}} tài liệu đầu tiên — gõ tiếp để thu hẹp",
-      "materialUnavailableGuidance": "Không thể đính kèm {{name}}. {{guidance}} Bạn có thể xử lý tài liệu trên trang cơ sở tri thức."
+      "materialUnavailableGuidance": "Không thể đính kèm {{name}}. Bạn có thể xử lý tài liệu trên trang cơ sở tri thức. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

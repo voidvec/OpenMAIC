@@ -2372,7 +2372,7 @@ index 16e6d2fdb..3550b28c3 100644
      `<script type="application/json" id="${STANDALONE_MANIFEST_ELEMENT_ID}">${serializeJsonForHtmlScript(input.manifest)}</script>`,
      `<script type="application/json" id="${STANDALONE_CONFIG_ELEMENT_ID}">${serializeJsonForHtmlScript(input.config)}</script>`,
 diff --git a/lib/export/standalone-html/build-standalone-html.ts b/lib/export/standalone-html/build-standalone-html.ts
-index 7a5be7dc2..551b305cf 100644
+index b32688bb4..95291d4bb 100644
 --- a/lib/export/standalone-html/build-standalone-html.ts
 +++ b/lib/export/standalone-html/build-standalone-html.ts
 @@ -25,6 +25,7 @@ import type { ClassroomManifest } from '../classroom-zip-types';
@@ -2419,7 +2419,7 @@ index 7a5be7dc2..551b305cf 100644
    /** Timestamp of the ZIP entries; defaults to now. */
    zipDate?: Date;
  }
-@@ -713,8 +736,13 @@ export async function buildStandaloneHtmlExport(
+@@ -714,8 +737,13 @@ export async function buildStandaloneHtmlExport(
      extraStyles: mathFonts ? [mathFonts] : [],
      extraScripts: chartsScript ? [chartsScript] : [],
      lang: options.lang,
@@ -2433,7 +2433,7 @@ index 7a5be7dc2..551b305cf 100644
    const report = {
      inlineFailures: snapshot.inlineFailures,
      unresolvedMedia: unresolved,
-@@ -736,7 +764,7 @@ export async function buildStandaloneHtmlExport(
+@@ -737,7 +765,7 @@ export async function buildStandaloneHtmlExport(
        return {
          format: 'html',
          blob,
@@ -2442,7 +2442,7 @@ index 7a5be7dc2..551b305cf 100644
          ...report,
          byteSize: blob.size,
        };
-@@ -763,7 +791,7 @@ export async function buildStandaloneHtmlExport(
+@@ -764,7 +792,7 @@ export async function buildStandaloneHtmlExport(
    return {
      format: 'zip',
      blob,
@@ -2452,7 +2452,7 @@ index 7a5be7dc2..551b305cf 100644
      byteSize: blob.size,
      ...(singleFileBytes !== undefined ? { singleFileBytes } : {}),
 diff --git a/lib/export/use-export-classroom.ts b/lib/export/use-export-classroom.ts
-index 3e678e412..a3be622b9 100644
+index e016698e0..4f4335dff 100644
 --- a/lib/export/use-export-classroom.ts
 +++ b/lib/export/use-export-classroom.ts
 @@ -2,8 +2,8 @@
@@ -2601,7 +2601,7 @@ index 07ca7186a..0a6610f5d 100644
  
    return { exporting, exportStandaloneHtml };
 diff --git a/lib/export/use-export-pptx.ts b/lib/export/use-export-pptx.ts
-index c925efb37..b6bda097c 100644
+index e8597c177..0f7a447d1 100644
 --- a/lib/export/use-export-pptx.ts
 +++ b/lib/export/use-export-pptx.ts
 @@ -2,33 +2,642 @@
@@ -3259,6 +3259,7 @@ index c925efb37..b6bda097c 100644
    ratioPx2Pt: number,
    stageId?: string,
 -  deck?: readonly PptxDeckEntry[],
+-  useSdk = true,
 +  deck: readonly PptxDeckEntry[] = slidesOnlyDeck(slides.length),
 +  /**
 +   * The AIGC notice to stamp on the deck. Also accepts a boolean for callers
@@ -3267,7 +3268,7 @@ index c925efb37..b6bda097c 100644
 +   * without confusing it for a notice object.
 +   */
 +  aigcOrUseSdk?: PptxAigcNotices | boolean,
-   useSdk = false,
++  useSdk = false,
  ): Promise<Blob> {
 -  const build = useSdk ? (await import('./sdk-pptx')).buildSdkPptxBlob : buildLegacyPptxBlob;
 -  return build(
@@ -3275,10 +3276,10 @@ index c925efb37..b6bda097c 100644
 -    slideScenes,
 -    viewportRatio,
 +  const aigc = typeof aigcOrUseSdk === 'object' ? aigcOrUseSdk : undefined;
++  // The inlined builder stays the default for decks: it stamps the AIGC notice
++  // and writes the standalone link as readable text, neither of which the SDK
++  // path does yet. Other export formats follow upstream's SDK-by-default.
 +  const useExporterSdk = useSdk || aigcOrUseSdk === true;
-+  // A deployment that opts into the exporter SDK routes deck building through
-+  // it. The default keeps this inlined builder, which stamps the AIGC notice
-+  // the SDK path does not carry.
 +  if (useExporterSdk) {
 +    return (await import('./sdk-pptx')).buildSdkPptxBlob(
 +      slides,
@@ -7623,6 +7624,40 @@ index 000000000..255f2f629
 +    expect(bundleTitle('...')).toBe('course');
 +  });
 +});
+diff --git a/tests/export/exporter-rollout.test.ts b/tests/export/exporter-rollout.test.ts
+index b111eac7b..0fa5e1166 100644
+--- a/tests/export/exporter-rollout.test.ts
++++ b/tests/export/exporter-rollout.test.ts
+@@ -63,12 +63,16 @@ describe('exporter SDK rollout', () => {
+   });
+ 
+   it.each([
+-    [undefined, true],
+-    [false, false],
+-    [true, true],
++    // The fork's deck builder stays on the inlined path by default: it stamps
++    // the AIGC notice and writes the standalone link as readable text, which
++    // the SDK path does not do yet. The other formats follow upstream and
++    // route to the SDK unless explicitly disabled.
++    [undefined, false, true],
++    [false, false, false],
++    [true, true, true],
+   ] as const)(
+     'routes all classroom formats with useExporterSdk=%s',
+-    async (useExporterSdk, expectSdk) => {
++    async (useExporterSdk, expectPptxSdk, expectSdk) => {
+       const pptx = await buildPptxBlob(
+         [],
+         [],
+@@ -105,7 +109,7 @@ describe('exporter SDK rollout', () => {
+       expect(offline.format).toBe('zip');
+       const linked = await JSZip.loadAsync(await offline.blob.arrayBuffer());
+       expect(await linked.file('classroom.html')!.async('string')).toContain('openmaic-classroom');
+-      expect(exportPptx).toHaveBeenCalledTimes(expectSdk ? 1 : 0);
++      expect(exportPptx).toHaveBeenCalledTimes(expectPptxSdk ? 1 : 0);
+       expect(createClassroomManifest).toHaveBeenCalledTimes(expectSdk ? 3 : 0);
+       expect(exportClassroomZip).toHaveBeenCalledTimes(expectSdk ? 1 : 0);
+       expect(inlineHtmlAssets).toHaveBeenCalledTimes(expectSdk ? 4 : 0);
 diff --git a/tests/export/format-sheet.test.ts b/tests/export/format-sheet.test.ts
 new file mode 100644
 index 000000000..d2f18882a

@@ -174,6 +174,7 @@
     "videoQueued": "排队等待渲染...",
     "videoQueuePosition": "排队中，第 {{position}} 位",
     "videoWarnings": "有 {{assets}} 个素材缺失，导出报告中有 {{diagnostics}} 个问题。",
+    "videoSkippedClips": "有 {{count}} 段视频没能放进导出的视频，对应页面保留静态画面和讲解。",
     "videoMp4Success": "视频已渲染",
     "videoServiceUnavailable": "未配置渲染服务 —— 已下载项目 ZIP 供本地渲染。",
     "videoResolution": "分辨率",
@@ -554,8 +555,6 @@
       "deckLabel": "场景",
       "moreActions": "更多操作",
       "rename": "重命名",
-      "sceneIncomplete": "本页内容不完整",
-      "sceneHasErrors": "本页存在错误",
       "addPage": "新增页面",
       "nextPage": "下一页",
       "prevPage": "上一页"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "元素引用 —— 选中元素随下一条消息发给 Agent",
       "globalTools": "全局工具"
+    },
+    "issues": {
+      "buttonLabel": "课程问题",
+      "buttonLabelWithCount": "课程问题（{{count}}）",
+      "summary": "{{count}} 个问题",
+      "summary_one": "{{count}} 个问题",
+      "summary_other": "{{count}} 个问题",
+      "empty": "这门课程暂未发现问题。",
+      "goToPage": "前往 {{page}}",
+      "pageLabel": "第 {{index}} 页 · {{title}}",
+      "untitledPage": "未命名页面",
+      "kind": {
+        "speechWithoutAudio": "讲解缺少音频",
+        "mediaNotGenerated": "图片或视频未生成",
+        "danglingCue": "动作指向的元素已不存在",
+        "emptyActions": "本页没有任何动作",
+        "emptySpeech": "讲解文字为空",
+        "unboundCue": "动作未绑定元素",
+        "emptyDiscussion": "讨论缺少主题"
+      },
+      "fixWithAgent": "用 AI 修复",
+      "fixPrefill": "请修复这门课程中的问题。",
+      "loadFailed": "没能检查这门课程的问题。"
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "老师还没有添加板书",
     "mobileEmptyHint": "老师补充的推导、公式和图示会显示在这里",
     "zoomIn": "放大板书",
-    "zoomOut": "缩小板书"
+    "zoomOut": "缩小板书",
+    "copyAllText": "复制全部文字",
+    "copySuccess": "已复制全部文字到剪贴板",
+    "copyError": "复制文字失败",
+    "copyEmpty": "没有可复制的文字"
   },
   "quiz": {
     "title": "随堂测验",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "创建文件夹失败",
     "folderRenameFailed": "重命名文件夹失败",
     "folderDeleteFailed": "删除文件夹失败",
+    "folderCoursesDeleteFailed": "已删除 {{deleted}}/{{total}} 门课程，之后有课程未能删除。文件夹和其余课程仍然保留。",
     "moveFailed": "移动课程失败",
     "emptyFolderHint": "这个文件夹还是空的",
     "emptyLibraryHint": "还没有课程——在上方创建，或导入一个课程。",
+    "libraryUnavailable": "课程加载失败",
+    "libraryRefreshFailed": "课程列表刷新失败",
     "folderNameEmpty": "文件夹名不能为空",
     "deleteFolderOnly": "仅删除文件夹",
     "deleteFolderAndCourses": "删除文件夹和 {{count}} 门课程",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "博查",
       "brave": "Brave Search",
       "baidu": "百度",
@@ -1532,7 +1562,7 @@
     "asrProvider": "ASR 提供商",
     "asrLanguage": "识别语言",
     "browserNativeNote": "浏览器原生 ASR 无需配置，完全免费",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "OpenAI 兼容 TTS",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS（阿里云百炼）",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "无识别结果",
     "baseUrlOptional": "Base URL（可选）",
     "defaultValue": "默认",
-    "voiceMarin": "推荐 - 最佳质量",
-    "voiceCedar": "推荐 - 最佳质量",
     "voiceAlloy": "中性、平衡",
     "voiceAsh": "沉稳、专业",
     "voiceBallad": "优雅、抒情",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "未提取到文字",
-          "description": "这次解析未获得可用文字，请检查资料内容，或尝试其他文件。"
+          "description": "没有可用文字，请换一份文件"
         },
         "pptx_no_text": {
           "label": "PPTX 中没有可提取的文字",
-          "description": "此演示文稿没有可编辑的文字或演讲者备注。如果幻灯片只有图片，请配置支持 PPTX 文字识别（OCR）的文档解析服务。"
+          "description": "没有可提取的文字，纯图片页需要支持 OCR 的解析服务"
         },
         "processing_interrupted": {
           "label": "解析未完成",
@@ -2487,6 +2515,22 @@
           "description": "这份 PDF 有 {{pages}} 页，超过 {{maxPages}} 页的解析上限。请拆分后上传，或只上传需要的章节。",
           "descriptionWithoutCount": "这份 PDF 超过 {{maxPages}} 页的解析上限。请拆分后上传，或只上传需要的章节。",
           "descriptionWithoutLimit": "这份 PDF 的页数超过了解析服务的上限。请拆分后上传，或只上传需要的章节。"
+        },
+        "too_complex": {
+          "label": "文件过于复杂",
+          "description": "文件过于复杂，请拆小后上传"
+        },
+        "service_unreachable": {
+          "label": "连不上解析服务",
+          "description": "连不上解析服务，请稍后重试"
+        },
+        "service_credentials": {
+          "label": "解析服务密钥或额度有问题",
+          "description": "解析服务密钥或额度有问题，请联系管理员"
+        },
+        "file_unreadable": {
+          "label": "文件损坏或已加密",
+          "description": "文件损坏或已加密，请换一份上传"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "尚未配置可处理此类文件的解析服务，请联系管理员完成配置。"
-      }
+      },
+      "parsedLocally": "已改用本地解析，扫描页和公式可能缺失"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "服务暂时不可用，请稍后重试。",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "课堂",
@@ -2610,7 +2654,7 @@
       "materialAttached": "本会话已有",
       "materialStaged": "已在这条消息里",
       "materialsCapped": "只显示前 {{count}} 份材料，继续输入可缩小范围",
-      "materialUnavailableGuidance": "{{name}} 无法附加。{{guidance}}可在知识库页面处理。"
+      "materialUnavailableGuidance": "{{name}} 无法附加。可在知识库页面处理。{{guidance}}"
     },
     "heroTitle": "今天想创造点什么？",
     "heroSubtitle": "说出你的想法，把它变成一段可以亲历的学习旅程",

@@ -350,7 +350,7 @@ function UsageFill({ share, used }: { readonly share: number; readonly used: num
  * media -- counted separately. Without a pool quota only the usage is shown,
  * and nothing when the server sends no pool usage.
  */
-function FileStorage({
+function _FileStorage({
   limits,
   locale,
   t,
@@ -1172,6 +1172,14 @@ export function MaterialLibraryPage({
                 {material.name}
               </span>
             )}
+            {material.extraction.parsedLocally ? (
+              <span
+                data-testid={`kb-parsed-locally-${material.materialId}`}
+                className="mt-0.5 block text-[11px] leading-4 text-amber-700 dark:text-amber-400"
+              >
+                {t('workspace.knowledgeBase.parsedLocally')}
+              </span>
+            ) : null}
             <span
               className={cn(
                 'mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] tabular-nums text-[color:var(--ws-ink-mute)]',
@@ -1665,16 +1673,12 @@ export function MaterialLibraryPage({
         </header>
 
         {tree.limits ? (
-          // One panel, two measures side by side: the knowledge base's own
-          // allowance, and the file storage counted apart from it.
-          <section
-            className={cn(
-              'grid overflow-hidden rounded-xl border border-[color:var(--ws-line)] bg-[color:var(--ws-surface)] shadow-[var(--ws-lift-sm)]',
-              Number.isFinite(tree.limits.assetUsedBytes) && 'sm:grid-cols-2',
-            )}
-          >
+          // Single-panel storage meter: the knowledge base allowance only.
+          // FileStorage (the per-owner asset pool) is intentionally hidden
+          // until a user-facing management or cleanup interface exists.
+          // See THU-MAIC/OpenMAIC#2578.
+          <section className="overflow-hidden rounded-xl border border-[color:var(--ws-line)] bg-[color:var(--ws-surface)] shadow-[var(--ws-lift-sm)]">
             <Usage limits={tree.limits} locale={locale} t={t} />
-            <FileStorage limits={tree.limits} locale={locale} t={t} />
           </section>
         ) : null}
 

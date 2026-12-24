@@ -174,6 +174,7 @@
     "videoQueued": "En espera en la cola de renderizado...",
     "videoQueuePosition": "En la cola, posición {{position}}",
     "videoWarnings": "{{assets}} recurso(s) faltante(s) y {{diagnostics}} problema(s) en el reporte de exportación.",
+    "videoSkippedClips": "No se pudieron incluir {{count}} clip(s) de video; esas diapositivas conservan su imagen fija y narración.",
     "videoMp4Success": "Video renderizado",
     "videoServiceUnavailable": "Servicio de renderizado no configurado — se descargó el ZIP del proyecto para renderizar en tu equipo.",
     "videoResolution": "Resolución",
@@ -554,8 +555,6 @@
       "deckLabel": "Escenas",
       "moreActions": "Más acciones",
       "rename": "Renombrar",
-      "sceneIncomplete": "Esta página tiene contenido incompleto",
-      "sceneHasErrors": "Esta página contiene errores",
       "addPage": "Agregar página",
       "nextPage": "Página siguiente",
       "prevPage": "Página anterior"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "Referencias de elementos: elige elementos para enviar con tu próximo mensaje",
       "globalTools": "Herramientas globales"
+    },
+    "issues": {
+      "buttonLabel": "Problemas del curso",
+      "buttonLabelWithCount": "Problemas del curso ({{count}})",
+      "summary": "{{count}} problemas",
+      "summary_one": "{{count}} problema",
+      "summary_other": "{{count}} problemas",
+      "empty": "No se encontraron problemas en este curso.",
+      "goToPage": "Ver {{page}}",
+      "pageLabel": "Página {{index}} · {{title}}",
+      "untitledPage": "Página sin título",
+      "kind": {
+        "speechWithoutAudio": "La narración no tiene audio",
+        "mediaNotGenerated": "La imagen o el video no se generó",
+        "danglingCue": "Una acción apunta a un elemento que ya no existe",
+        "emptyActions": "La página no tiene acciones",
+        "emptySpeech": "El texto de la narración está vacío",
+        "unboundCue": "Una acción no está vinculada a ningún elemento",
+        "emptyDiscussion": "La discusión no tiene tema"
+      },
+      "fixWithAgent": "Corregir con IA",
+      "fixPrefill": "Por favor corrige los problemas de este curso.",
+      "loadFailed": "No se pudieron revisar los problemas de este curso."
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "Aún no hay notas en el pizarrón",
     "mobileEmptyHint": "Las deducciones, fórmulas y diagramas que agregue el docente aparecerán aquí",
     "zoomIn": "Acercar",
-    "zoomOut": "Alejar"
+    "zoomOut": "Alejar",
+    "copyAllText": "Copiar todo el texto",
+    "copySuccess": "Todo el texto copiado al portapapeles",
+    "copyError": "Error al copiar el texto",
+    "copyEmpty": "No hay texto para copiar"
   },
   "quiz": {
     "title": "Cuestionario",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "Error al crear la carpeta",
     "folderRenameFailed": "Error al renombrar la carpeta",
     "folderDeleteFailed": "Error al eliminar la carpeta",
+    "folderCoursesDeleteFailed": "Se eliminaron {{deleted}} de {{total}} cursos y luego uno no se pudo eliminar. La carpeta y los demás cursos siguen ahí.",
     "moveFailed": "Error al mover el curso",
     "emptyFolderHint": "Esta carpeta está vacía",
     "emptyLibraryHint": "Aún no hay cursos — crea uno arriba o importa un curso.",
+    "libraryUnavailable": "No se pudieron cargar los cursos",
+    "libraryRefreshFailed": "No se pudieron actualizar los cursos",
     "folderNameEmpty": "El nombre de la carpeta no puede estar vacío",
     "deleteFolderOnly": "Solo eliminar carpeta",
     "deleteFolderAndCourses": "Eliminar carpeta y {{count}} curso",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "Proveedor ASR",
     "asrLanguage": "Idioma de reconocimiento",
     "browserNativeNote": "El ASR nativo del navegador no requiere configuración y es totalmente gratuito",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "TTS compatible con OpenAI",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (Alibaba Cloud Bailian)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "Sin resultado de transcripción",
     "baseUrlOptional": "URL base (opcional)",
     "defaultValue": "Predeterminado",
-    "voiceMarin": "Recomendada - mejor calidad",
-    "voiceCedar": "Recomendada - mejor calidad",
     "voiceAlloy": "Neutral, equilibrada",
     "voiceAsh": "Firme, profesional",
     "voiceBallad": "Elegante, lírica",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "No se extrajo texto",
-          "description": "Esta vez no se extrajo texto utilizable. Revisa el contenido o prueba con otro archivo."
+          "description": "Sin texto utilizable. Prueba con otro archivo"
         },
         "pptx_no_text": {
           "label": "No se encontró texto en el PPTX",
-          "description": "Esta presentación no contiene texto editable ni notas del presentador. Para las diapositivas que solo contienen imágenes, configura un servicio de documentos compatible con OCR para PPTX."
+          "description": "Sin texto que extraer. Las diapositivas con solo imágenes requieren un servicio con OCR"
         },
         "processing_interrupted": {
           "label": "Análisis sin completar",
@@ -2487,6 +2515,22 @@
           "description": "Este PDF tiene {{pages}} páginas y supera el límite de análisis de {{maxPages}} páginas. Divídelo antes de subirlo o sube solo los capítulos que necesites.",
           "descriptionWithoutCount": "Este PDF supera el límite de análisis de {{maxPages}} páginas. Divídelo antes de subirlo o sube solo los capítulos que necesites.",
           "descriptionWithoutLimit": "Este PDF tiene más páginas de las que acepta el servicio de análisis. Divídelo antes de subirlo o sube solo los capítulos que necesites."
+        },
+        "too_complex": {
+          "label": "Archivo demasiado complejo",
+          "description": "Archivo demasiado complejo. Divídelo y sube las partes"
+        },
+        "service_unreachable": {
+          "label": "No se puede conectar con el servicio de análisis",
+          "description": "No se puede conectar con el servicio de análisis. Inténtalo más tarde"
+        },
+        "service_credentials": {
+          "label": "Problema con la clave o la cuota del servicio de análisis",
+          "description": "Problema con la clave o la cuota del servicio de análisis. Contacta a tu administrador"
+        },
+        "file_unreadable": {
+          "label": "Archivo dañado o protegido",
+          "description": "Archivo dañado o protegido. Sube otra copia"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "No hay un servicio de análisis configurado para este tipo de archivo. Pide a un administrador que lo configure."
-      }
+      },
+      "parsedLocally": "Analizado localmente; pueden faltar páginas escaneadas y fórmulas"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "El servidor no está disponible temporalmente. Vuelve a intentarlo en un momento.",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "Aulas",
@@ -2610,7 +2654,7 @@
       "materialAttached": "Ya está en esta conversación",
       "materialStaged": "Ya está en este mensaje",
       "materialsCapped": "Se muestran los primeros {{count}} materiales — sigue escribiendo para acotar",
-      "materialUnavailableGuidance": "No se puede adjuntar {{name}}. {{guidance}} Puedes gestionarlo en la página de la base de conocimientos."
+      "materialUnavailableGuidance": "No se puede adjuntar {{name}}. Puedes gestionarlo en la página de la base de conocimientos. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

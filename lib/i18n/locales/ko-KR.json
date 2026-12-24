@@ -174,6 +174,7 @@
     "videoQueued": "렌더링 대기열에서 대기 중...",
     "videoQueuePosition": "대기열에서 {{position}}번째",
     "videoWarnings": "{{assets}}개의 에셋이 누락되었고 내보내기 보고서에 {{diagnostics}}개의 문제가 있습니다.",
+    "videoSkippedClips": "동영상 {{count}}개를 포함하지 못했습니다. 해당 슬라이드는 정지 화면과 내레이션으로 유지됩니다.",
     "videoMp4Success": "동영상이 렌더링되었습니다",
     "videoServiceUnavailable": "렌더 서비스가 구성되지 않았습니다 — 로컬 렌더링용 프로젝트 ZIP을 다운로드했습니다.",
     "videoResolution": "해상도",
@@ -554,8 +555,6 @@
       "deckLabel": "장면",
       "moreActions": "더 보기",
       "rename": "이름 바꾸기",
-      "sceneIncomplete": "이 페이지의 내용이 미완성입니다",
-      "sceneHasErrors": "이 페이지에 오류가 있습니다",
       "addPage": "페이지 추가",
       "nextPage": "다음 페이지",
       "prevPage": "이전 페이지"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "요소 참조 — 다음 메시지와 함께 보낼 요소 선택",
       "globalTools": "전역 도구"
+    },
+    "issues": {
+      "buttonLabel": "코스 문제",
+      "buttonLabelWithCount": "코스 문제 ({{count}})",
+      "summary": "문제 {{count}}개",
+      "summary_one": "문제 {{count}}개",
+      "summary_other": "문제 {{count}}개",
+      "empty": "이 코스에서 발견된 문제가 없습니다.",
+      "goToPage": "이동 {{page}}",
+      "pageLabel": "{{index}}페이지 · {{title}}",
+      "untitledPage": "제목 없는 페이지",
+      "kind": {
+        "speechWithoutAudio": "내레이션에 오디오가 없습니다",
+        "mediaNotGenerated": "이미지 또는 동영상이 생성되지 않았습니다",
+        "danglingCue": "동작이 가리키는 요소가 더 이상 없습니다",
+        "emptyActions": "이 페이지에 동작이 없습니다",
+        "emptySpeech": "내레이션 텍스트가 비어 있습니다",
+        "unboundCue": "동작에 연결된 요소가 없습니다",
+        "emptyDiscussion": "토론 주제가 없습니다"
+      },
+      "fixWithAgent": "AI로 수정",
+      "fixPrefill": "이 코스의 문제를 수정해 주세요.",
+      "loadFailed": "이 코스의 문제를 확인하지 못했습니다."
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "아직 판서가 없습니다",
     "mobileEmptyHint": "선생님이 추가한 풀이, 수식, 도표가 여기에 표시됩니다",
     "zoomIn": "확대",
-    "zoomOut": "축소"
+    "zoomOut": "축소",
+    "copyAllText": "모든 텍스트 복사",
+    "copySuccess": "모든 텍스트가 클립보드에 복사되었습니다",
+    "copyError": "텍스트 복사 실패",
+    "copyEmpty": "복사할 텍스트가 없습니다"
   },
   "quiz": {
     "title": "퀴즈",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "폴더 만들기에 실패했습니다",
     "folderRenameFailed": "폴더 이름 변경에 실패했습니다",
     "folderDeleteFailed": "폴더 삭제에 실패했습니다",
+    "folderCoursesDeleteFailed": "강의 {{total}}개 중 {{deleted}}개를 삭제한 뒤 삭제하지 못한 강의가 있습니다. 폴더와 나머지 강의는 그대로 있습니다.",
     "moveFailed": "강의 이동에 실패했습니다",
     "emptyFolderHint": "이 폴더가 비어 있습니다",
     "emptyLibraryHint": "아직 강의가 없습니다. 위에서 만들거나 강의를 가져오세요.",
+    "libraryUnavailable": "강의를 불러오지 못했습니다",
+    "libraryRefreshFailed": "강의 목록을 새로 고치지 못했습니다",
     "folderNameEmpty": "폴더 이름은 비워둘 수 없습니다",
     "deleteFolderOnly": "폴더만 삭제",
     "deleteFolderAndCourses": "폴더와 강의 {{count}}개 삭제",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "ASR 제공업체",
     "asrLanguage": "인식 언어",
     "browserNativeNote": "브라우저 기본 ASR은 별도 설정이 필요 없으며 완전히 무료입니다",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "OpenAI 호환 TTS",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (Alibaba Cloud Bailian)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "변환 결과가 없습니다",
     "baseUrlOptional": "Base URL (선택 사항)",
     "defaultValue": "기본값",
-    "voiceMarin": "추천 - 최고 품질",
-    "voiceCedar": "추천 - 최고 품질",
     "voiceAlloy": "중립적, 균형 잡힌",
     "voiceAsh": "안정적, 전문적",
     "voiceBallad": "우아하고 서정적인",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "추출된 텍스트 없음",
-          "description": "이번 분석에서 사용할 수 있는 텍스트를 추출하지 못했습니다. 내용을 확인하거나 다른 파일을 시도하세요."
+          "description": "사용할 수 있는 텍스트가 없습니다. 다른 파일을 사용해 보세요"
         },
         "pptx_no_text": {
           "label": "PPTX에서 텍스트를 찾을 수 없음",
-          "description": "이 프레젠테이션에는 편집 가능한 텍스트나 발표자 노트가 없습니다. 이미지로만 구성된 슬라이드는 PPTX OCR을 지원하는 문서 분석 서비스를 설정하세요."
+          "description": "추출할 텍스트가 없습니다. 이미지 슬라이드에는 OCR 지원 분석 서비스가 필요합니다"
         },
         "processing_interrupted": {
           "label": "분석 미완료",
@@ -2487,6 +2515,22 @@
           "description": "이 PDF는 {{pages}}페이지로, 분석 한도인 {{maxPages}}페이지를 초과합니다. 파일을 나누어 업로드하거나 필요한 장만 업로드하세요.",
           "descriptionWithoutCount": "이 PDF는 분석 한도인 {{maxPages}}페이지를 초과합니다. 파일을 나누어 업로드하거나 필요한 장만 업로드하세요.",
           "descriptionWithoutLimit": "이 PDF는 분석 서비스가 처리할 수 있는 페이지 수를 초과합니다. 파일을 나누어 업로드하거나 필요한 장만 업로드하세요."
+        },
+        "too_complex": {
+          "label": "파일이 너무 복잡함",
+          "description": "파일이 너무 복잡합니다. 나누어 업로드하세요"
+        },
+        "service_unreachable": {
+          "label": "분석 서비스에 연결할 수 없음",
+          "description": "분석 서비스에 연결할 수 없습니다. 나중에 다시 시도하세요"
+        },
+        "service_credentials": {
+          "label": "분석 서비스 키 또는 할당량 문제",
+          "description": "분석 서비스 키 또는 할당량 문제입니다. 관리자에게 문의하세요"
+        },
+        "file_unreadable": {
+          "label": "파일이 손상되었거나 보호됨",
+          "description": "파일이 손상되었거나 보호되어 있습니다. 다른 사본을 업로드하세요"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "이 파일 형식에 맞는 분석 서비스가 설정되지 않았습니다. 관리자에게 설정을 요청하세요."
-      }
+      },
+      "parsedLocally": "로컬에서 분석함, 스캔 페이지와 수식이 누락될 수 있음"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "서버를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "수업",
@@ -2610,7 +2654,7 @@
       "materialAttached": "이 대화에 이미 있습니다",
       "materialStaged": "이 메시지에 이미 있습니다",
       "materialsCapped": "처음 {{count}}개 자료만 표시 중 — 계속 입력해 범위를 좁히세요",
-      "materialUnavailableGuidance": "{{name}}을(를) 첨부할 수 없습니다. {{guidance}} 지식 베이스 페이지에서 처리할 수 있습니다."
+      "materialUnavailableGuidance": "{{name}}을(를) 첨부할 수 없습니다. 지식 베이스 페이지에서 처리할 수 있습니다. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

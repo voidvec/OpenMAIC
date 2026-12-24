@@ -69,6 +69,7 @@ import {
   Presentation,
   Scissors,
   Sparkles,
+  TriangleAlert,
   Users,
   Volume2,
   Wrench,
@@ -272,7 +273,7 @@ function salientArg(args: Record<string, unknown>): string | undefined {
  * label with the title arriving four minutes later is exactly the "nothing is
  * happening" feeling the traces were added for.
  */
-const teachingToolLabels = {
+export const teachingToolLabels = {
   read_file: 'workbench.tool.label.readFile',
   write_file: 'workbench.tool.label.writeFile',
   list_files: 'workbench.tool.label.listFiles',
@@ -746,8 +747,39 @@ export function presentTool(
       };
     }
 
+    case 'read_project':
+    case 'write_project':
+    case 'edit_project_file':
+    case 'check_project': {
+      const labels = {
+        read_project: t('workbench.tool.label.readProject'),
+        write_project: t('workbench.tool.label.writeProject'),
+        edit_project_file: t('workbench.tool.label.editProjectFile'),
+        check_project: t('workbench.tool.label.checkProject'),
+      };
+      const order = num(args.order);
+      if (order) chips.push({ label: t('workbench.tool.chip.pageOrder', { order }) });
+      return {
+        icon: name === 'check_project' ? Wrench : name === 'read_project' ? BookOpen : Pencil,
+        label: labels[name],
+        subject: plan.find((page) => page.order === order)?.title,
+        chips,
+        hidePayload: true,
+        ...(failed
+          ? {
+              errorText: t(
+                d.error === 'PROJECT_SANDBOX_BUSY'
+                  ? 'workbench.tool.error.projectBusy'
+                  : 'workbench.tool.error.project',
+              ),
+            }
+          : {}),
+      };
+    }
+
     // ── The plan ─────────────────────────────────────────────────────────────
     // ── One page ─────────────────────────────────────────────────────────────
+    case 'publish_project':
     case 'generate_scene': {
       const order = num(d.order) ?? num(args.order);
       // The settled page brief is an explicit tool argument now (no planned
@@ -760,7 +792,9 @@ export function presentTool(
         (typeof args.type === 'string'
           ? { order: order ?? 0, title: title ?? '', type: args.type }
           : undefined);
-      if (planned) chips.push({ label: pageTypeLabel(planned.type, planned.widgetType, t) });
+      if (name === 'publish_project') {
+        chips.push({ label: t('workbench.tool.pageType.project') });
+      } else if (planned) chips.push({ label: pageTypeLabel(planned.type, planned.widgetType, t) });
       if (str(args.instruction)) {
         chips.push({ label: t('workbench.tool.chip.reviseAsDirected'), tone: 'accent' });
       }
@@ -771,6 +805,7 @@ export function presentTool(
           : t('workbench.tool.label.generateScene'),
         subject: title,
         detail: str(args.instruction),
+        ...(name === 'publish_project' ? { hidePayload: true } : {}),
         chips,
         ...(failed
           ? {
@@ -960,6 +995,24 @@ export function presentTool(
         chips,
         ...(failed
           ? { errorText: errorLine(t('workbench.tool.error.grepCourse'), node.toolResultText) }
+          : {}),
+      };
+    }
+
+    case 'list_course_issues': {
+      const total = num(d.total);
+      if (total !== undefined) {
+        chips.push({ label: t('workbench.tool.chip.results', { count: total }), tone: 'accent' });
+      }
+      if (d.truncated) chips.push({ label: t('workbench.tool.chip.truncated'), tone: 'warn' });
+      return {
+        icon: TriangleAlert,
+        label: t('workbench.tool.label.listCourseIssues'),
+        chips,
+        ...(failed
+          ? {
+              errorText: errorLine(t('workbench.tool.error.listCourseIssues'), node.toolResultText),
+            }
           : {}),
       };
     }

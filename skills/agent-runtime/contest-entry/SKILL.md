@@ -12,8 +12,8 @@ open a browser, the entry form asks for a printable quiz, and the whole thing
 has to fit a stated page or duration budget rather than run as long as the topic
 deserves.
 
-`stage-design` still governs how the stage is built — plan, roster, one page per
-`generate_scene`, audio before done. This skill governs what the entry contains.
+`stage-design` still governs how the stage is built — plan, roster, one page at
+a time, audio before done. This skill governs what the entry contains.
 
 ## The shape
 

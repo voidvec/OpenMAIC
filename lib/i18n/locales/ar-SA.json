@@ -174,6 +174,7 @@
     "videoQueued": "في انتظار قائمة التصيير...",
     "videoQueuePosition": "في الطابور، الموضع {{position}}",
     "videoWarnings": "{{assets}} من الموارد مفقودة و {{diagnostics}} من المشكلات في تقرير التصدير.",
+    "videoSkippedClips": "تعذّر تضمين {{count}} من مقاطع الفيديو؛ تحتفظ تلك الشرائح بصورتها الثابتة والتعليق الصوتي.",
     "videoMp4Success": "تم عرض الفيديو",
     "videoServiceUnavailable": "خدمة العرض غير مُهيأة — تم تنزيل ملف ZIP للمشروع للعرض محليًا.",
     "videoResolution": "الدقة",
@@ -554,8 +555,6 @@
       "deckLabel": "المشاهد",
       "moreActions": "إجراءات إضافية",
       "rename": "إعادة تسمية",
-      "sceneIncomplete": "محتوى هذه الصفحة غير مكتمل",
-      "sceneHasErrors": "تحتوي هذه الصفحة على أخطاء",
       "addPage": "إضافة صفحة",
       "nextPage": "الصفحة التالية",
       "prevPage": "الصفحة السابقة"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "مراجع العناصر — اختر عناصر لإرسالها مع رسالتك التالية",
       "globalTools": "أدوات عامة"
+    },
+    "issues": {
+      "buttonLabel": "مشكلات الدورة",
+      "buttonLabelWithCount": "مشكلات الدورة ({{count}})",
+      "summary": "عدد المشكلات: {{count}}",
+      "summary_one": "عدد المشكلات: {{count}}",
+      "summary_other": "عدد المشكلات: {{count}}",
+      "empty": "لم يتم العثور على مشكلات في هذه الدورة.",
+      "goToPage": "انتقال {{page}}",
+      "pageLabel": "الصفحة {{index}} · {{title}}",
+      "untitledPage": "صفحة بدون عنوان",
+      "kind": {
+        "speechWithoutAudio": "السرد بلا صوت",
+        "mediaNotGenerated": "لم يتم إنشاء الصورة أو الفيديو",
+        "danglingCue": "إجراء يشير إلى عنصر لم يعد موجودًا",
+        "emptyActions": "لا تحتوي الصفحة على أي إجراءات",
+        "emptySpeech": "نص السرد فارغ",
+        "unboundCue": "إجراء غير مرتبط بأي عنصر",
+        "emptyDiscussion": "المناقشة بلا موضوع"
+      },
+      "fixWithAgent": "إصلاح بالذكاء الاصطناعي",
+      "fixPrefill": "يُرجى إصلاح مشكلات هذه الدورة.",
+      "loadFailed": "تعذّر فحص مشكلات هذه الدورة."
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "لا توجد ملاحظات على السبورة بعد",
     "mobileEmptyHint": "ستظهر هنا الاشتقاقات والمعادلات والرسوم التي يضيفها المعلم",
     "zoomIn": "تكبير",
-    "zoomOut": "تصغير"
+    "zoomOut": "تصغير",
+    "copyAllText": "نسخ كل النص",
+    "copySuccess": "تم نسخ كل النص إلى الحافظة",
+    "copyError": "فشل نسخ النص",
+    "copyEmpty": "لا يوجد نص لنسخه"
   },
   "quiz": {
     "title": "اختبار",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "فشل إنشاء المجلد",
     "folderRenameFailed": "فشلت إعادة تسمية المجلد",
     "folderDeleteFailed": "فشل حذف المجلد",
+    "folderCoursesDeleteFailed": "تم حذف {{deleted}} من أصل {{total}} دورة، ثم تعذّر حذف إحداها. المجلد والدورات المتبقية ما زالت موجودة.",
     "moveFailed": "فشل نقل الدورة",
     "emptyFolderHint": "هذا المجلد فارغ",
     "emptyLibraryHint": "لا توجد دورات بعد — أنشئ واحدة بالأعلى أو استورد دورة.",
+    "libraryUnavailable": "تعذر تحميل الدورات",
+    "libraryRefreshFailed": "تعذر تحديث قائمة الدورات",
     "folderNameEmpty": "لا يمكن أن يكون اسم المجلد فارغًا",
     "deleteFolderOnly": "حذف المجلد فقط",
     "deleteFolderAndCourses": "حذف المجلد و {{count}} دورة",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "مزوّد ASR",
     "asrLanguage": "لغة التعرف",
     "browserNativeNote": "التعرف على الكلام المُدمج في المتصفح لا يحتاج تكوينًا وهو مجاني تمامًا",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "TTS متوافق مع OpenAI",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (سحابة علي بابا بايليان)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "لا توجد نتيجة نسخ",
     "baseUrlOptional": "العنوان الأساسي (اختياري)",
     "defaultValue": "الافتراضي",
-    "voiceMarin": "موصى به - أفضل جودة",
-    "voiceCedar": "موصى به - أفضل جودة",
     "voiceAlloy": "محايد، متوازن",
     "voiceAsh": "ثابت، احترافي",
     "voiceBallad": "أنيق، غنائي",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "لم يُستخرج نص",
-          "description": "لم يُستخرج نص قابل للاستخدام هذه المرة. تحقّق من المحتوى أو جرّب ملفًا آخر."
+          "description": "لا يوجد نص صالح للاستخدام. جرّب ملفًا آخر"
         },
         "pptx_no_text": {
           "label": "لم يُعثر على نص في ملف PPTX",
-          "description": "لا يتضمن هذا العرض نصًا قابلاً للتحرير أو ملاحظات للمقدم. للشرائح التي تحتوي على صور فقط، اضبط خدمة مستندات تدعم التعرّف الضوئي على الحروف (OCR) في ملفات PPTX."
+          "description": "لا يوجد نص لاستخراجه. الشرائح المصوّرة تحتاج إلى خدمة تدعم OCR"
         },
         "processing_interrupted": {
           "label": "لم يكتمل التحليل",
@@ -2487,6 +2515,22 @@
           "description": "يحتوي ملف PDF هذا على {{pages}} صفحة، وهذا يتجاوز حد التحليل البالغ {{maxPages}} صفحة. قسّمه قبل الرفع، أو ارفع الفصول التي تحتاجها فقط.",
           "descriptionWithoutCount": "يتجاوز ملف PDF هذا حد التحليل البالغ {{maxPages}} صفحة. قسّمه قبل الرفع، أو ارفع الفصول التي تحتاجها فقط.",
           "descriptionWithoutLimit": "يحتوي ملف PDF هذا على صفحات أكثر مما تقبله خدمة التحليل. قسّمه قبل الرفع، أو ارفع الفصول التي تحتاجها فقط."
+        },
+        "too_complex": {
+          "label": "الملف معقد جدًا",
+          "description": "الملف معقد جدًا. قسّمه ثم ارفعه"
+        },
+        "service_unreachable": {
+          "label": "تعذّر الوصول إلى خدمة التحليل",
+          "description": "تعذّر الوصول إلى خدمة التحليل. حاول لاحقًا"
+        },
+        "service_credentials": {
+          "label": "مشكلة في مفتاح خدمة التحليل أو حصتها",
+          "description": "مشكلة في مفتاح خدمة التحليل أو حصتها. تواصل مع المسؤول"
+        },
+        "file_unreadable": {
+          "label": "الملف تالف أو محمي",
+          "description": "الملف تالف أو محمي. ارفع نسخة أخرى"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "لم تُهيأ خدمة تحليل لهذا النوع من الملفات. اطلب من المسؤول تهيئتها."
-      }
+      },
+      "parsedLocally": "حُلّل محليًا؛ قد تنقص الصفحات الممسوحة ضوئيًا والصيغ"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "الخادم غير متاح مؤقتًا. يُرجى إعادة المحاولة بعد قليل.",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "الفصول",
@@ -2610,7 +2654,7 @@
       "materialAttached": "موجودة بالفعل في هذه المحادثة",
       "materialStaged": "موجودة بالفعل في هذه الرسالة",
       "materialsCapped": "تُعرض أول {{count}} مواد — تابع الكتابة لتضييق النتائج",
-      "materialUnavailableGuidance": "لا يمكن إرفاق {{name}}. {{guidance}} يمكنك إدارة المادة من صفحة قاعدة المعرفة."
+      "materialUnavailableGuidance": "لا يمكن إرفاق {{name}}. يمكنك إدارة المادة من صفحة قاعدة المعرفة. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

@@ -614,7 +614,7 @@ index d00f929bd..295d3f298 100644
      "aspectRatio": "16:9"
    }
 diff --git a/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap b/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap
-index 7c5869bb7..0af1f9ff3 100644
+index 188ab2e02..e8bf9b07a 100644
 --- a/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap
 +++ b/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap
 @@ -613,10 +613,11 @@ Use image generation only for slide scenes that need a static visual and have no
@@ -640,7 +640,7 @@ index 7c5869bb7..0af1f9ff3 100644
      "elementId": "gen_img_1",
      "aspectRatio": "16:9"
    }
-@@ -1170,10 +1171,11 @@ Use image generation only for slide scenes that need a static visual and have no
+@@ -1169,10 +1170,11 @@ Use image generation only for slide scenes that need a static visual and have no
  - Each image request specifies: \`prompt\` (description for the generation model), \`elementId\` (unique placeholder), and optionally \`aspectRatio\` (default "16:9") and \`style\`
  - **Image IDs**: use \`"gen_img_1"\`, \`"gen_img_2"\`, etc. IDs are globally unique across the entire course, not reset per scene
  - The prompt should describe the desired image clearly and specifically
@@ -654,7 +654,7 @@ index 7c5869bb7..0af1f9ff3 100644
  
  Image example:
  
-@@ -1181,7 +1183,7 @@ Image example:
+@@ -1180,7 +1182,7 @@ Image example:
  "mediaGenerations": [
    {
      "type": "image",
@@ -894,7 +894,7 @@ index 000000000..42818bb51
 +}
 diff --git a/skills/agent-runtime/contest-entry/SKILL.md b/skills/agent-runtime/contest-entry/SKILL.md
 new file mode 100644
-index 000000000..d5a37094e
+index 000000000..dfa1aaa4a
 --- /dev/null
 +++ b/skills/agent-runtime/contest-entry/SKILL.md
 @@ -0,0 +1,110 @@
@@ -912,8 +912,8 @@ index 000000000..d5a37094e
 +has to fit a stated page or duration budget rather than run as long as the topic
 +deserves.
 +
-+`stage-design` still governs how the stage is built — plan, roster, one page per
-+`generate_scene`, audio before done. This skill governs what the entry contains.
++`stage-design` still governs how the stage is built — plan, roster, one page at
++a time, audio before done. This skill governs what the entry contains.
 +
 +## The shape
 +

@@ -58,7 +58,7 @@ beforeEach(() => {
     records: {},
   });
   mocks.createQuizLayoutProbe.mockResolvedValue({ measureQuestionList: vi.fn() });
-  mocks.compileVideoTimeline.mockReturnValue({ diagnostics: [] });
+  mocks.compileVideoTimeline.mockReturnValue({ scenes: [], diagnostics: [] });
   mocks.emitHyperframes.mockReturnValue({ files: [] });
   mocks.resolveAigcIdentifiers.mockReturnValue({ provider: 'OpenMAIC', contentId: 'stage-1' });
   mocks.collectVideoAssets.mockResolvedValue({ blobs: new Map(), missing: [] });

@@ -19,6 +19,7 @@ import { useBrand } from '@/lib/brand/brand-context';
 import { createLogger } from '@/lib/logger';
 import { resolveSaveTarget, writeSaveTarget, SAVE_DIR_IDS } from '@/lib/download/save-target';
 import { acquireExport, releaseExport } from './export-in-flight';
+import { warnAboutExportGaps } from './export-warnings';
 import {
   NoScenesError,
   sanitizeFilename,
@@ -60,7 +61,7 @@ export function useExportVideo() {
       try {
         toast.loading(t('export.videoRendering'), { id: toastId });
         const { buildExportZip } = await import('./build-export-zip');
-        const { zipBlob, stageName, missingCount, errorCount } = await buildExportZip({
+        const built = await buildExportZip({
           resolution,
           burnInSubtitles,
           locale,
@@ -68,14 +69,9 @@ export function useExportVideo() {
         });
 
         toast.loading(t('export.videoPackaging'), { id: toastId });
-        await writeSaveTarget(target, `${sanitizeFilename(stageName)}-video.zip`, zipBlob);
+        await writeSaveTarget(target, `${sanitizeFilename(built.stageName)}-video.zip`, built.zipBlob);
         toast.success(t('export.videoSuccess'), { id: toastId });
-
-        if (missingCount > 0 || errorCount > 0) {
-          toast.warning(
-            t('export.videoWarnings', { assets: missingCount, diagnostics: errorCount }),
-          );
-        }
+        warnAboutExportGaps(t, built);
       } catch (error) {
         if (error instanceof NoScenesError) {
           toast.error(t('export.videoNoScenes'), { id: toastId });

@@ -658,10 +658,10 @@ export async function buildPptxBlob(
   useSdk = false,
 ): Promise<Blob> {
   const aigc = typeof aigcOrUseSdk === 'object' ? aigcOrUseSdk : undefined;
+  // The inlined builder stays the default for decks: it stamps the AIGC notice
+  // and writes the standalone link as readable text, neither of which the SDK
+  // path does yet. Other export formats follow upstream's SDK-by-default.
   const useExporterSdk = useSdk || aigcOrUseSdk === true;
-  // A deployment that opts into the exporter SDK routes deck building through
-  // it. The default keeps this inlined builder, which stamps the AIGC notice
-  // the SDK path does not carry.
   if (useExporterSdk) {
     return (await import('./sdk-pptx')).buildSdkPptxBlob(
       slides,

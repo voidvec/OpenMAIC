@@ -27,10 +27,10 @@ index 9953cf4fd..43fea0bf7 100644
 +# otherwise bake it in.
 +.workbuddy
 diff --git a/.env.example b/.env.example
-index 548015c0e..4211a81aa 100644
+index 4eab30625..a17f3d10a 100644
 --- a/.env.example
 +++ b/.env.example
-@@ -448,6 +448,46 @@ WEB_SEARCH_CLAUDE_API_KEY=
+@@ -481,6 +481,46 @@ WEB_SEARCH_CLAUDE_API_KEY=
  # blank defaults to open.maic.chat; set to "off" to omit it.
  # NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION=open.maic.chat
  
@@ -93,7 +93,7 @@ index 99df28556..703326543 100644
  # generated build output and the vendored legacy reference under the importer.
  packages/@openmaic/*/dist/
 diff --git a/Dockerfile b/Dockerfile
-index 8d6125b5b..756c748e1 100644
+index b08145941..5075131cd 100644
 --- a/Dockerfile
 +++ b/Dockerfile
 @@ -56,6 +56,8 @@ ARG NEXT_PUBLIC_COURSEWARE_REFERENCE_ENABLED
@@ -1601,7 +1601,7 @@ index 000000000..0efd13c11
 +      retries: 3
 +      start_period: 15s
 diff --git a/docker-compose.yml b/docker-compose.yml
-index bd8c4388e..032dea74b 100644
+index 98107c8ea..30b3be57e 100644
 --- a/docker-compose.yml
 +++ b/docker-compose.yml
 @@ -17,6 +17,8 @@ services:
@@ -1613,7 +1613,7 @@ index bd8c4388e..032dea74b 100644
          - NEXT_PUBLIC_ENABLE_PPTX_IMPORT=${NEXT_PUBLIC_ENABLE_PPTX_IMPORT:-}
          - NEXT_PUBLIC_WORKBENCH_ENABLED=${NEXT_PUBLIC_WORKBENCH_ENABLED:-}
          # Previous name of NEXT_PUBLIC_WORKBENCH_ENABLED, still read for one release.
-@@ -159,6 +161,20 @@ services:
+@@ -185,6 +187,20 @@ services:
        # RENDER_MAX_QUEUE cap. Set this >0 only with a trusted proxy supplying
        # per-user identity (see render-service/README.md).
        - RENDER_MAX_JOBS_PER_USER=0
@@ -1677,10 +1677,10 @@ index 104f5217c..2267adf32 100644
      policy: z
        .never({
 diff --git a/lib/server/provider-config.ts b/lib/server/provider-config.ts
-index 9e8a784a0..932cc88df 100644
+index 147c1d80e..5bc2d0bbf 100644
 --- a/lib/server/provider-config.ts
 +++ b/lib/server/provider-config.ts
-@@ -669,6 +669,23 @@ export function resolvePDFBaseUrl(providerId: string, clientBaseUrl?: string): s
+@@ -674,6 +674,23 @@ export function resolvePDFBaseUrl(providerId: string, clientBaseUrl?: string): s
    return resolveSectionBaseUrl('pdf', providerId, clientBaseUrl);
  }
  
@@ -1732,10 +1732,10 @@ index 84b44f96b..6c1612d41 100644
 +#   themeColor: "#0F6E56"
 +#   themeColorDark: "#3DD6A8"
 diff --git a/package.json b/package.json
-index 2c82fd53e..d2503c9bc 100644
+index 8b87aabd6..3b793552d 100644
 --- a/package.json
 +++ b/package.json
-@@ -25,6 +25,7 @@
+@@ -31,6 +31,7 @@
      "check": "prettier . --check",
      "format": "prettier . --write",
      "test": "vitest run",

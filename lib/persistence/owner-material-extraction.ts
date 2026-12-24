@@ -27,7 +27,8 @@ import type { MaterialChapter } from '@/lib/types/material-chapters';
  *   it loses the claim can leave a pending entry, which it can never publish
  *   and which expires.
  * - `extraction_claims`: claims since the last explicit start. Each claim,
- *   a takeover of an expired lease included, spends one; a source whose
+ *   a takeover of an expired lease included, spends one, unless a server that
+ *   stops hands it back; a source whose
  *   lease keeps expiring fails once the budget is spent instead of being
  *   claimed forever.
  * - `extraction_result`: the latest successful extraction, written in the
@@ -60,6 +61,7 @@ import type { MaterialChapter } from '@/lib/types/material-chapters';
 import {
   extractionReasonCodeOf,
   extractionReasonValuesOf,
+  type MaterialExtractionFallback,
   type MaterialExtractionReasonCode,
   type MaterialExtractionReasonValues,
 } from '@/lib/types/material-extraction-failure';
@@ -74,6 +76,12 @@ import { fenceOwnerWrite, forwardOwnerWrite } from './owner-merges';
 export const MAX_OWNER_EXTRACTION_CLAIMS = 3;
 
 export type OwnerExtractionStatus = 'idle' | 'pending' | 'running' | 'done' | 'failed';
+
+/**
+ * Where a source was uploaded: for a course, or into the knowledge base.
+ * Kept in the `extraction` JSONB of a course upload; absent for the others.
+ */
+export type OwnerMaterialOrigin = 'home' | 'library';
 
 /** One claim of one source: who may write, and for which source. */
 export interface OwnerExtractionClaim {
@@ -91,6 +99,7 @@ export interface OwnerExtractionClaim {
   assetId: string | null;
   sha256: string | null;
   bytes: number;
+  origin: OwnerMaterialOrigin;
 }
 
 /** A media derivative of a source: an owner material of its own. */
@@ -104,6 +113,10 @@ export interface OwnerExtractionDerivative {
   sha256: string;
   pageNumber?: number;
   timeMs?: number;
+  /** The image's size and caption in the document; absent from older results. */
+  width?: number;
+  height?: number;
+  description?: string;
   /**
    * What the result's text calls this derivative: a reference
    * `openmaic-derivative:<key>` in the text names it. Keys belong to the
@@ -127,6 +140,8 @@ export interface OwnerExtractionResult {
     imageRefs?: Array<{ start: number; end: number; key: string }>;
   };
   extractor: { id: string; version: string; options: Record<string, string> };
+  /** Set when `extractor` only stood in for the configured service, which failed. */
+  fallback?: MaterialExtractionFallback;
   stats: Record<string, unknown>;
   derivatives: OwnerExtractionDerivative[];
   /** The source whose result this one reuses, when it came from the owner's cache. */
@@ -177,12 +192,23 @@ interface ClaimRow extends Record<string, unknown> {
   asset_id: string | null;
   sha256: string | null;
   bytes: number | string;
+  origin: string | null;
+}
+
+/** What a failure tells a host besides its reason, as the public view answers it. */
+export interface OwnerExtractionFailureDetails {
+  errorCode?: string;
+  httpStatus?: number;
+  retryable?: boolean;
+  /** Only a host's own message; a parser's or a service's text stays private. */
+  error?: string;
 }
 
 export function statusJson(
   status: OwnerExtractionStatus,
   code?: MaterialExtractionReasonCode,
   values?: MaterialExtractionReasonValues,
+  details?: OwnerExtractionFailureDetails,
 ): string {
   const reasonCode = status === 'failed' ? extractionReasonCodeOf(code) : undefined;
   const reasonValues = extractionReasonValuesOf(reasonCode, values);
@@ -190,8 +216,26 @@ export function statusJson(
     status,
     ...(reasonCode ? { reasonCode } : {}),
     ...(reasonValues ? { reasonValues } : {}),
+    ...(status === 'failed' ? details : {}),
   });
 }
+
+/** The next `extraction` of a row, from the status a parameter holds: its origin stays. */
+const nextStatus = (parameter: string) =>
+  `jsonb_strip_nulls(${parameter}::jsonb || jsonb_build_object('origin', extraction->'origin'))`;
+
+/**
+ * What starts a source's extraction (again) in the format it has, given the
+ * parameters holding `statusJson('pending')` and the time: queued for the
+ * worker that reads that format, with a fresh claim budget and no claim.
+ */
+export const startExtractionSql = (pending: string, now: string) =>
+  `extraction = CASE WHEN ${CLASSIC_EXTRACTION_SQL}
+     THEN jsonb_build_object('status', 'extracting', 'updatedAt', ${now}::double precision)
+     ELSE ${nextStatus(pending)} END,
+   extraction_worker = NULL, extraction_heartbeat_at = NULL,
+   extraction_claims = 0, extraction_token = NULL,
+   extraction_lease_at = NULL, extraction_error = NULL`;
 
 /**
  * Ensure extraction of a source has started: idle and failed sources are
@@ -216,12 +260,7 @@ export async function ensureOwnerMaterialExtraction(
     else ownerId = await forwardOwnerWrite(tx, ownerId);
     const queued = await tx.query<{ id: string; status: string }>(
       `UPDATE owner_material
-          SET extraction = CASE WHEN ${CLASSIC_EXTRACTION_SQL}
-                THEN jsonb_build_object('status', 'extracting', 'updatedAt', $4::double precision)
-                ELSE $3::jsonb END,
-              extraction_worker = NULL, extraction_heartbeat_at = NULL,
-              extraction_claims = 0, extraction_token = NULL,
-              extraction_lease_at = NULL, extraction_error = NULL
+          SET ${startExtractionSql('$3', '$4')}
         WHERE id = $1 AND owner_id = $2 AND kind = 'source' AND status = 'ready'
           AND deleted_at IS NULL
           AND (extraction IS NULL OR ${STATUS} IS NULL OR ${STATUS} IN ('idle', 'failed'))
@@ -242,15 +281,42 @@ export async function ensureOwnerMaterialExtraction(
   });
 }
 
+/**
+ * Stop a source's extraction, in the format it has: `idle` again, with no
+ * claim, so the worker that held it can no longer renew, settle or publish.
+ * False when none was queued or running.
+ */
+export async function stopOwnerMaterialExtraction(
+  tx: Queryable,
+  ownerId: string,
+  materialId: string,
+): Promise<boolean> {
+  const stopped = await tx.query(
+    `UPDATE owner_material
+        SET extraction = ${nextStatus('$3')},
+            extraction_worker = NULL, extraction_heartbeat_at = NULL,
+            extraction_claims = 0, extraction_token = NULL,
+            extraction_lease_at = NULL, extraction_error = NULL
+      WHERE id = $1 AND owner_id = $2 AND kind = 'source' AND status = 'ready'
+        AND deleted_at IS NULL AND ${STATUS} IN ('pending', 'running', 'extracting')
+      RETURNING id`,
+    [materialId, ownerId, statusJson('idle')],
+  );
+  return stopped.rows.length > 0;
+}
+
 export interface ClaimOwnerExtractionOptions {
   leaseTtlMs: number;
   now: number;
   createToken: () => string;
   maxClaims?: number;
+  /** At most this many of one owner's sources run at once; unlimited when absent. */
+  perOwnerLimit?: number;
 }
 
 /**
- * Claim the oldest pending source, or one whose running lease expired.
+ * Claim a pending source, or one whose running lease expired. Owners take
+ * turns: one with fewer sources running goes first, then the oldest source.
  *
  * One candidate at a time, `SKIP LOCKED`: a row another transaction holds
  * (a claim of its owner, another worker) is passed over rather than waited
@@ -266,21 +332,30 @@ export async function claimNextOwnerMaterialExtraction(
   }
   const maxClaims = options.maxClaims ?? MAX_OWNER_EXTRACTION_CLAIMS;
   const staleBefore = options.now - options.leaseTtlMs;
+  const { perOwnerLimit = Number.MAX_SAFE_INTEGER } = options;
   for (;;) {
     const token = options.createToken();
     const result = await queryable.query<ClaimRow>(
-      `WITH candidate AS (
-         SELECT id FROM owner_material
-          WHERE kind = 'source' AND status = 'ready' AND deleted_at IS NULL
+      `WITH running AS (
+         SELECT owner_id, COUNT(*) AS sources FROM owner_material
+          WHERE kind = 'source' AND deleted_at IS NULL
+            AND ${STATUS} = 'running' AND extraction_lease_at >= $1::double precision
+          GROUP BY owner_id
+       ), candidate AS (
+         SELECT waiting.id FROM owner_material AS waiting
+           LEFT JOIN running ON running.owner_id = waiting.owner_id
+          WHERE waiting.kind = 'source' AND waiting.status = 'ready'
+            AND waiting.deleted_at IS NULL
             AND (${STATUS} = 'pending'
               OR (${STATUS} = 'running' AND extraction_lease_at < $1::double precision))
-          ORDER BY created_at, id
-          FOR UPDATE SKIP LOCKED
+            AND COALESCE(running.sources, 0) < $7::bigint
+          ORDER BY COALESCE(running.sources, 0), waiting.created_at, waiting.id
+          FOR UPDATE OF waiting SKIP LOCKED
           LIMIT 1
        )
        UPDATE owner_material AS material
           SET extraction = CASE WHEN material.extraction_claims < $4::int
-                THEN $5::jsonb ELSE $6::jsonb END,
+                THEN ${nextStatus('$5')} ELSE ${nextStatus('$6')} END,
               extraction_token = CASE WHEN material.extraction_claims < $4::int
                 THEN $2::text ELSE NULL END,
               extraction_claims = CASE WHEN material.extraction_claims < $4::int
@@ -294,7 +369,7 @@ export async function claimNextOwnerMaterialExtraction(
         RETURNING material.id, material.owner_id, (material.extraction->>'status') AS status,
                   material.extraction_token, material.extraction_claims, material.mime,
                   material.original_name, material.oss_key, material.asset_id, material.sha256,
-                  material.bytes`,
+                  material.bytes, material.extraction->>'origin' AS origin`,
       [
         staleBefore,
         token,
@@ -302,6 +377,7 @@ export async function claimNextOwnerMaterialExtraction(
         maxClaims,
         statusJson('running'),
         statusJson('failed', 'processing_interrupted'),
+        perOwnerLimit,
       ],
     );
     const row = result.rows[0];
@@ -318,6 +394,7 @@ export async function claimNextOwnerMaterialExtraction(
       assetId: row.asset_id,
       sha256: row.sha256,
       bytes: Number(row.bytes),
+      origin: row.origin === 'home' ? 'home' : 'library',
     };
   }
 }
@@ -340,6 +417,24 @@ export async function heartbeatOwnerMaterialExtraction(
 }
 
 /**
+ * Hand a claim back unspent, for a server that stops: the source is pending
+ * again and any runner may claim it at once. A claim that is no longer
+ * current changes nothing.
+ */
+export async function releaseOwnerMaterialExtractionClaim(
+  queryable: Queryable,
+  claim: Pick<OwnerExtractionClaim, 'materialId' | 'token'>,
+): Promise<void> {
+  await queryable.query(
+    `UPDATE owner_material
+        SET extraction = ${nextStatus('$3')}, extraction_token = NULL, extraction_lease_at = NULL,
+            extraction_claims = GREATEST(extraction_claims - 1, 0)
+      WHERE ${CURRENT_CLAIM}`,
+    [claim.materialId, claim.token, statusJson('pending')],
+  );
+}
+
+/**
  * Settle a failed claim: back to pending while the budget allows a retryable
  * failure another claim, otherwise failed with its reason. A claim that is no
  * longer current changes nothing and gets `null`.
@@ -353,13 +448,14 @@ export async function settleOwnerMaterialExtractionFailure(
     maxClaims?: number;
     reasonCode?: MaterialExtractionReasonCode;
     reasonValues?: MaterialExtractionReasonValues;
+    details?: OwnerExtractionFailureDetails;
   },
 ): Promise<OwnerExtractionStatus | null> {
   const maxClaims = failure.maxClaims ?? MAX_OWNER_EXTRACTION_CLAIMS;
   const result = await queryable.query<{ status: string }>(
     `UPDATE owner_material
         SET extraction = CASE WHEN $4::boolean AND extraction_claims < $5::int
-              THEN $6::jsonb ELSE $7::jsonb END,
+              THEN ${nextStatus('$6')} ELSE ${nextStatus('$7')} END,
             extraction_error = $3::text, extraction_token = NULL, extraction_lease_at = NULL
       WHERE ${CURRENT_CLAIM}
       RETURNING (extraction->>'status') AS status`,
@@ -370,7 +466,7 @@ export async function settleOwnerMaterialExtractionFailure(
       failure.retryable,
       maxClaims,
       statusJson('pending'),
-      statusJson('failed', failure.reasonCode, failure.reasonValues),
+      statusJson('failed', failure.reasonCode, failure.reasonValues, failure.details),
     ],
   );
   const status = result.rows[0]?.status;
@@ -533,7 +629,7 @@ export async function publishOwnerMaterialExtraction(
     };
     await tx.query(
       `UPDATE owner_material
-          SET extraction = $2::jsonb, extraction_result = $3::jsonb, extraction_cache_key = $4,
+          SET extraction = ${nextStatus('$2')}, extraction_result = $3::jsonb, extraction_cache_key = $4,
               extraction_token = NULL, extraction_lease_at = NULL, extraction_error = NULL
         WHERE id = $1`,
       [

@@ -27,9 +27,14 @@
  *    per-type editors) and is layered into every runner prompt by
  *    `buildRunnerCoursePrompt` (runner-contract.ts).
  */
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core';
 import type { DocumentFolderStore, DocumentStore, MaicDocument } from '@openmaic/storage';
 import type { Stage } from '@openmaic/dsl';
+import type { Queryable } from '@openmaic/storage/document/pg';
+import type {
+  CreateOnlyDocumentStore,
+  StageRowStore,
+} from '@/lib/persistence/owner-bound-document-store';
 
 import type { Scene } from '@/lib/types/stage';
 import { STAGE_WRITER_TOOL_NAMES } from '@/lib/agent-runtime/stage-writer-tools';
@@ -40,6 +45,7 @@ import {
   GENERATION_TOOL_NAMES,
   PAGE_GENERATOR_TOOL_NAMES,
 } from './generation-tools';
+import { buildProjectTools } from './project-tools';
 import { DIRECT_PAGE_AUTHORING_GUIDE, PAGE_AUTHORING_GUIDE } from './page-authoring';
 import { buildCourseAudioAndDeckTools, COURSE_AUDIO_DECK_TOOL_NAMES } from './course-edit/tools';
 import {
@@ -66,7 +72,10 @@ import type { ResolvedCapabilityMap } from './capability-tools';
 import type { InteractiveRuntimeClient } from './interactive-runtime';
 
 export type CourseDocument = MaicDocument<Scene, Stage>;
-export type CourseStore = DocumentStore<Scene, Stage> & DocumentFolderStore;
+export type CourseStore = DocumentStore<Scene, Stage> &
+  DocumentFolderStore &
+  Pick<StageRowStore<Stage>, 'renameStage'> &
+  Partial<Pick<CreateOnlyDocumentStore<Scene, Stage>, 'mutateScene'>>;
 
 /** Progress metadata emitted on the durable `checkpoint` channel after a write. */
 export interface CheckpointInfo {
@@ -105,6 +114,11 @@ export interface CourseToolDeps {
    * allocated in this owner's asset partition.
    */
   ownerId?: string;
+  /** Guard project draft transactions with the same session lease as document writes. */
+  projectFence?: (tx: Queryable) => Promise<void>;
+  supportsVision?: boolean;
+  /** A coding project reference has been loaded on this branch. */
+  projectAuthoring?: () => boolean;
   /** Cancel generation, preview, and synthesis when the run stops. */
   abortSignal?: AbortSignal;
   /** Test seam for the neutral TTS path. */
@@ -250,6 +264,33 @@ export function buildDslCourseToolset(
   return markDocumentWritersSequential(withOwnerStageAuthorization(tools, deps));
 }
 
+/**
+ * The model opts in through the native skill reader, including on a resumed
+ * branch. Only its successful file receipt counts, never text in the request,
+ * a course, an uploaded file or an unsuccessful tool call.
+ */
+export function projectToolsAfterRead(deps: CourseToolDeps) {
+  let loaded = false;
+  return (messages: readonly AgentMessage[]): AgentTool<never, never>[] => {
+    if (loaded) return [];
+    const requested = messages.some((message) => {
+      if (message.role !== 'toolResult' || message.toolName !== 'read' || message.isError)
+        return false;
+      const receipt = message.details as { path?: unknown; lines?: unknown } | undefined;
+      return (
+        typeof receipt?.path === 'string' &&
+        receipt.path.replaceAll('\\', '/').endsWith('/stage-dsl/references/coding-project.md') &&
+        typeof receipt.lines === 'number' &&
+        receipt.lines > 0
+      );
+    });
+    if (!requested) return [];
+    loaded = true;
+    const tools = buildProjectTools(deps) as unknown as AgentTool<never, never>[];
+    return markDocumentWritersSequential(withOwnerStageAuthorization(tools, deps));
+  };
+}
+
 /** The exact registered tool names of this slice's toolset. */
 export function buildCourseAllowlist(
   videoDeps: Partial<GenerateVideoToolDeps> & Pick<CourseToolDeps, 'directPageAuthoring'> = {},
@@ -278,6 +319,7 @@ const STAGE_TOOLS_GUIDE = [
   'Always read_stage detail:"source" for the target, patch_stage with the smallest /content/... or /actions/... JSON Pointer, then read_stage again to verify.',
   'For one targeted change inside a large HTML or long text field, use patch_stage op "str_replace" (path, oldText, newText; set replaceAll only when the anchor repeats) instead of rewriting the whole field with set.',
   'Use grep_stage for literal stage-wide text/source search.',
+  'Use list_course_issues to find what is wrong in a course (narration without audio, media never generated, cues pointing at nothing, empty pages) before fixing it, and again afterwards to confirm each fixed issue is gone.',
   'Start with detail:"tree" to see structure; read source only for the subtree you will edit; for long content, prefer grep_stage over paging with offset.',
   'A conversation in this workspace exists to make a classroom, so the opening request of a new conversation is a request for a course by default: build one, even when the message names only a topic, unless it is clearly something else, such as a question about a course the conversation already refers to, a question about settings or how the product works, small talk, or a change to an existing course. When you genuinely cannot tell whether the user wants a course, ask once with ask_user whether to build one instead of only answering in chat.',
   'When the user asks for a new course and has not chosen a skill, read the `stage-design` skill before planning; topic skills build on it.',

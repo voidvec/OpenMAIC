@@ -174,6 +174,7 @@
     "videoQueued": "レンダリングキューで待機中...",
     "videoQueuePosition": "キュー待機中、{{position}} 番目",
     "videoWarnings": "{{assets}} 個の素材が不足しており、エクスポートレポートに {{diagnostics}} 件の問題があります。",
+    "videoSkippedClips": "{{count}} 本の動画を含められませんでした。該当スライドは静止画とナレーションのままです。",
     "videoMp4Success": "動画をレンダリングしました",
     "videoServiceUnavailable": "レンダーサービスが未設定です — ローカルレンダリング用にプロジェクト ZIP をダウンロードしました。",
     "videoResolution": "解像度",
@@ -554,8 +555,6 @@
       "deckLabel": "シーン",
       "moreActions": "その他の操作",
       "rename": "名前を変更",
-      "sceneIncomplete": "このページの内容が未完成です",
-      "sceneHasErrors": "このページにはエラーがあります",
       "addPage": "ページを追加",
       "nextPage": "次のページ",
       "prevPage": "前のページ"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "要素参照 — 次のメッセージと一緒に送る要素を選ぶ",
       "globalTools": "全体ツール"
+    },
+    "issues": {
+      "buttonLabel": "コースの問題",
+      "buttonLabelWithCount": "コースの問題（{{count}}）",
+      "summary": "{{count}} 件の問題",
+      "summary_one": "{{count}} 件の問題",
+      "summary_other": "{{count}} 件の問題",
+      "empty": "このコースに問題は見つかりませんでした。",
+      "goToPage": "移動 {{page}}",
+      "pageLabel": "ページ {{index}} · {{title}}",
+      "untitledPage": "無題のページ",
+      "kind": {
+        "speechWithoutAudio": "ナレーションの音声がありません",
+        "mediaNotGenerated": "画像または動画が生成されていません",
+        "danglingCue": "アクションの対象要素が存在しません",
+        "emptyActions": "このページにアクションがありません",
+        "emptySpeech": "ナレーションのテキストが空です",
+        "unboundCue": "アクションに要素が紐付けられていません",
+        "emptyDiscussion": "ディスカッションの主題がありません"
+      },
+      "fixWithAgent": "AIで修正",
+      "fixPrefill": "このコースの問題を修正してください。",
+      "loadFailed": "このコースの問題を確認できませんでした。"
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "まだ板書はありません",
     "mobileEmptyHint": "先生が追加した導出・数式・図がここに表示されます",
     "zoomIn": "拡大",
-    "zoomOut": "縮小"
+    "zoomOut": "縮小",
+    "copyAllText": "すべてのテキストをコピー",
+    "copySuccess": "すべてのテキストをクリップボードにコピーしました",
+    "copyError": "テキストのコピーに失敗しました",
+    "copyEmpty": "コピーするテキストがありません"
   },
   "quiz": {
     "title": "クイズ",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "フォルダの作成に失敗しました",
     "folderRenameFailed": "フォルダの名前変更に失敗しました",
     "folderDeleteFailed": "フォルダの削除に失敗しました",
+    "folderCoursesDeleteFailed": "{{total}} 件中 {{deleted}} 件のコースを削除しましたが、削除できないコースがありました。フォルダと残りのコースはそのまま残っています。",
     "moveFailed": "コースの移動に失敗しました",
     "emptyFolderHint": "このフォルダは空です",
     "emptyLibraryHint": "まだコースがありません。上で作成するか、コースをインポートしてください。",
+    "libraryUnavailable": "コースを読み込めませんでした",
+    "libraryRefreshFailed": "コース一覧を更新できませんでした",
     "folderNameEmpty": "フォルダ名は空にできません",
     "deleteFolderOnly": "フォルダのみ削除",
     "deleteFolderAndCourses": "フォルダと {{count}} 件のコースを削除",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "ASRプロバイダー",
     "asrLanguage": "認識言語",
     "browserNativeNote": "ブラウザネイティブASRは設定不要で完全無料です",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "OpenAI 互換 TTS",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS（Alibaba Cloud百錬）",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "文字起こし結果がありません",
     "baseUrlOptional": "ベースURL（任意）",
     "defaultValue": "デフォルト",
-    "voiceMarin": "おすすめ — 最高品質",
-    "voiceCedar": "おすすめ — 最高品質",
     "voiceAlloy": "ニュートラル、バランス型",
     "voiceAsh": "落ち着いた、プロフェッショナル",
     "voiceBallad": "エレガント、叙情的",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "テキストを抽出できませんでした",
-          "description": "今回の解析では利用可能なテキストを抽出できませんでした。内容を確認するか、別のファイルをお試しください。"
+          "description": "使用できるテキストがありません。別のファイルをお試しください"
         },
         "pptx_no_text": {
           "label": "PPTX にテキストが見つかりません",
-          "description": "このプレゼンテーションには編集可能なテキストや発表者ノートがありません。画像のみのスライドには、PPTX の OCR に対応した文書解析サービスを設定してください。"
+          "description": "抽出できるテキストがありません。画像のみのスライドには OCR 対応の解析サービスが必要です"
         },
         "processing_interrupted": {
           "label": "解析が完了しませんでした",
@@ -2487,6 +2515,22 @@
           "description": "この PDF は {{pages}} ページあり、解析できる上限の {{maxPages}} ページを超えています。分割してアップロードするか、必要な章だけをアップロードしてください。",
           "descriptionWithoutCount": "この PDF は解析できる上限の {{maxPages}} ページを超えています。分割してアップロードするか、必要な章だけをアップロードしてください。",
           "descriptionWithoutLimit": "この PDF のページ数は解析サービスの上限を超えています。分割してアップロードするか、必要な章だけをアップロードしてください。"
+        },
+        "too_complex": {
+          "label": "ファイルが複雑すぎます",
+          "description": "ファイルが複雑すぎます。分割してアップロードしてください"
+        },
+        "service_unreachable": {
+          "label": "解析サービスに接続できません",
+          "description": "解析サービスに接続できません。後でもう一度お試しください"
+        },
+        "service_credentials": {
+          "label": "解析サービスのキーまたは利用枠の問題",
+          "description": "解析サービスのキーまたは利用枠に問題があります。管理者にご連絡ください"
+        },
+        "file_unreadable": {
+          "label": "ファイルが破損または保護されています",
+          "description": "ファイルが破損または保護されています。別のファイルをアップロードしてください"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "この種類のファイルに対応する解析サービスが設定されていません。管理者に設定を依頼してください。"
-      }
+      },
+      "parsedLocally": "ローカルで解析しました。スキャンページや数式が欠けている可能性があります"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "サーバーは一時的に利用できません。しばらくしてからもう一度お試しください。",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "クラス",
@@ -2610,7 +2654,7 @@
       "materialAttached": "この会話にすでにあります",
       "materialStaged": "このメッセージにすでにあります",
       "materialsCapped": "最初の {{count}} 件の素材を表示中 — 入力を続けて絞り込めます",
-      "materialUnavailableGuidance": "{{name}} を添付できません。{{guidance}} ナレッジベースのページで対応できます。"
+      "materialUnavailableGuidance": "{{name}} を添付できません。ナレッジベースのページで対応できます。{{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

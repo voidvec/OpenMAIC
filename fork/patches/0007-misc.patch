@@ -1,16 +1,16 @@
 diff --git a/app/classic-home.tsx b/app/classic-home.tsx
-index e3cde02a2..b9ccd56f3 100644
+index 0c0d96a18..952c51939 100644
 --- a/app/classic-home.tsx
 +++ b/app/classic-home.tsx
-@@ -46,6 +46,7 @@ import { useMobileLayout } from '@/lib/adaptive/adaptive-provider';
- import { installPageScrollBoundary } from '@/lib/adaptive/page-scroll-boundary';
+@@ -47,6 +47,7 @@ import { installPageScrollBoundary } from '@/lib/adaptive/page-scroll-boundary';
  import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
  import { useI18n } from '@/lib/hooks/use-i18n';
+ import { useLibraryRecovery } from '@/lib/hooks/use-library-recovery';
 +import { useBrand } from '@/lib/brand/brand-context';
  import { useAccessCodeGateOpen } from '@/components/access-code-guard';
  import { LanguageSwitcher } from '@/components/language-switcher';
  import { createLogger } from '@/lib/logger';
-@@ -150,6 +151,7 @@ const initialFormState: FormState = {
+@@ -153,6 +154,7 @@ const initialFormState: FormState = {
  /** The Classic home rendered at `/` when the workbench entry is off. */
  export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number }) {
    const { t, locale } = useI18n();
@@ -18,7 +18,7 @@ index e3cde02a2..b9ccd56f3 100644
    const { theme, setTheme } = useTheme();
    const router = useRouter();
    const mobile = useMobileLayout();
-@@ -865,8 +867,8 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
+@@ -887,8 +889,8 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
          {/* ── Logo ── */}
          <div className="home-brand relative">
            <img
@@ -29,10 +29,10 @@ index e3cde02a2..b9ccd56f3 100644
              className={cn(
                'h-12 md:h-16 mb-2 -ml-2 md:-ml-3',
                heroEnter('fade-in zoom-in-90 duration-500 delay-100'),
-@@ -1618,7 +1620,7 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
- 
-       {/* Footer — flows with content, at the very end */}
-       <div className="home-footer mt-auto pt-12 pb-4 text-center text-xs text-muted-foreground/40">
+@@ -1650,7 +1652,7 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
+           libraryUnavailable ? 'pt-5' : 'pt-12',
+         )}
+       >
 -        OpenMAIC Open Source Project
 +        {brand.productName} Open Source Project
        </div>
@@ -200,7 +200,7 @@ index 87580818d..72992624f 100644
              )}
  
 diff --git a/components/stage/header-controls.tsx b/components/stage/header-controls.tsx
-index f47ff2608..311d3dff7 100644
+index 12337548a..ec789aef5 100644
 --- a/components/stage/header-controls.tsx
 +++ b/components/stage/header-controls.tsx
 @@ -7,6 +7,7 @@ import {
@@ -219,7 +219,7 @@ index f47ff2608..311d3dff7 100644
  } from 'lucide-react';
  import Link from 'next/link';
  import { Switch } from '@/components/ui/switch';
-@@ -24,21 +26,29 @@ import { useTheme } from '@/lib/hooks/use-theme';
+@@ -24,22 +26,30 @@ import { useTheme } from '@/lib/hooks/use-theme';
  import { useStageStore } from '@/lib/store';
  import { useMediaGenerationStore } from '@/lib/store/media-generation';
  import { useExportPPTX } from '@/lib/export/use-export-pptx';
@@ -235,6 +235,7 @@ index f47ff2608..311d3dff7 100644
  import { showViewerCopyHint } from '@/lib/export/copy-hint';
  import { isWorkbenchEnabled } from '@/lib/config/feature-flags';
  import { useVideoRenderStore } from '@/lib/store/video-render';
+ import { isVideoExportReady } from '@/lib/video-export-app/export-ready';
  import { CircularProgress } from '@/components/ui/circular-progress';
  import { VideoExportDialog } from './video-export-dialog';
 +import { DeliveryOrderDialog } from './delivery-order-dialog';
@@ -249,7 +250,7 @@ index f47ff2608..311d3dff7 100644
    DropdownMenuSub,
    DropdownMenuSubContent,
    DropdownMenuSubTrigger,
-@@ -145,6 +155,25 @@ export function HeaderControls({
+@@ -146,6 +156,25 @@ export function HeaderControls({
    const { theme, setTheme } = useTheme();
    const [settingsOpen, setSettingsOpen] = useState(false);
    const [videoDialogOpen, setVideoDialogOpen] = useState(false);
@@ -275,7 +276,7 @@ index f47ff2608..311d3dff7 100644
  
    // Export plumbing — uses the stage / media task stores to check
    // readiness, then hands off to the export hooks. Available in both
-@@ -156,7 +185,23 @@ export function HeaderControls({
+@@ -157,7 +186,23 @@ export function HeaderControls({
    const failedOutlines = useStageStore((s) => s.failedOutlines);
    const isOwner = useStageStore((s) => s.isOwner);
    const mediaTasks = useMediaGenerationStore((s) => s.tasks);
@@ -300,7 +301,7 @@ index f47ff2608..311d3dff7 100644
    const { exporting: isExportingZip, exportClassroomZip } = useExportClassroom();
    const { exporting: isExportingHtml, exportStandaloneHtml } = useExportHtml();
    const { exporting: isExportingScript, exportScriptDocx, exportScriptMd } = useExportScript();
-@@ -253,6 +298,37 @@ export function HeaderControls({
+@@ -262,6 +307,37 @@ export function HeaderControls({
          </button>
        </DropdownMenuTrigger>
        <DropdownMenuContent align="end" sideOffset={8} className="min-w-[240px]">
@@ -338,7 +339,7 @@ index f47ff2608..311d3dff7 100644
          {/* PPTX and Resource Pack: choose per export whether quiz,
                interactive and PBL scenes get placeholder slides. */}
          <DropdownMenuSub>
-@@ -401,6 +477,49 @@ export function HeaderControls({
+@@ -410,6 +486,49 @@ export function HeaderControls({
              description={t('export.videoDesc')}
            />
          )}
@@ -388,7 +389,7 @@ index f47ff2608..311d3dff7 100644
          {showViewerCopyHint({ isOwner, workbench: isWorkbenchEnabled(), scenes }) ? (
            // Someone else's course: how to make an editable copy of their own.
            <p
-@@ -592,6 +711,13 @@ export function HeaderControls({
+@@ -601,6 +720,13 @@ export function HeaderControls({
        {workbenchControls ? null : exportMenu}
  
        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
@@ -508,15 +509,15 @@ index 000000000..b03b252db
 +- patch 是纯文件差分（`git diff --binary`），不是带 commit 信息的 mbox；应用顺序以
 +  文件名前缀为准。
 diff --git a/lib/server/generation/run/deadline.ts b/lib/server/generation/run/deadline.ts
-index b692a754a..4180a3ad5 100644
+index 1853e18b0..c31e9ec59 100644
 --- a/lib/server/generation/run/deadline.ts
 +++ b/lib/server/generation/run/deadline.ts
-@@ -16,8 +16,12 @@ export const STEP_DEADLINES_MS = {
-   /** The outline, its own stream retries included. */
-   outline: 300_000,
+@@ -12,8 +12,12 @@ export const STEP_DEADLINES_MS = {
    agentProfiles: 120_000,
--  /** Per attempt. */
--  sceneActions: 60_000,
+   /** Per attempt, including retries on a fresh budget. */
+   sceneContent: 300_000,
+-  /** Allow headroom for thinking models taking up to two minutes per attempt. */
+-  sceneActions: 180_000,
 +  /**
 +   * Per attempt. The same work scene content used to get — one model call that
 +   * returns a whole scene — so it keeps the same budget rather than a quarter
@@ -527,32 +528,47 @@ index b692a754a..4180a3ad5 100644
    narrationClip: 30_000,
  } as const;
 diff --git a/lib/server/instrumentation-node.ts b/lib/server/instrumentation-node.ts
-index 3668f0c17..9db53825e 100644
+index c1e87d323..bb78ccfd8 100644
 --- a/lib/server/instrumentation-node.ts
 +++ b/lib/server/instrumentation-node.ts
-@@ -84,6 +84,14 @@ export async function registerNode(): Promise<void> {
-   const { startAssetCollectorSchedule } =
-     await import('@/lib/persistence/asset-collector-schedule');
-   const assetSchedule = startAssetCollectorSchedule();
-+
-+  // Export delivery (cloud upload, share link, Feishu notice). A local
-+  // deployment capability, off unless DELIVER_ENABLED is set; imported
-+  // dynamically for the same reason as everything else here — the Edge bundle
-+  // must never pull in `pg`.
-+  const { startExportDeliveryWorker } = await import('@/lib/server/deliver/worker');
-+  const deliveryWorker = startExportDeliveryWorker();
-+
-   const { startCheckpointCollector } = await import('@/lib/server/sandbox/checkpoint-collector');
-   const checkpointSchedule = startCheckpointCollector();
-   const { startLearningLifecycle } = await import('@/lib/server/pbl-v3/lifecycle-schedule');
-@@ -121,6 +129,7 @@ export async function registerNode(): Promise<void> {
-         ['Material extractor', materialExtractor],
-         ['Agent runner', runner],
-         ['Generation runner', generationRunner],
-+        ['Export delivery', deliveryWorker],
-         ['Render queue runner', renderQueueRunner],
-         ['Learning lifecycle', learningLifecycle],
+@@ -88,6 +88,7 @@ export async function registerNode(
+         ['Material extractor', workers.materialExtractor],
+         ['Agent runner', workers.agentRunner],
+         ['Generation runner', workers.generationRunner],
++        ['Export delivery', workers.deliveryWorker],
+         ['Render queue runner', workers.renderQueueRunner],
+         ['Learning lifecycle', workers.learningLifecycle],
        ] as const;
+diff --git a/lib/server/runtime/workers.ts b/lib/server/runtime/workers.ts
+index c6a0c7777..fec83d3b3 100644
+--- a/lib/server/runtime/workers.ts
++++ b/lib/server/runtime/workers.ts
+@@ -13,6 +13,7 @@ export interface BackgroundWorkers {
+   ownerExtractionRunner?: import('@/lib/server/material-extraction/owner-extraction').OwnerExtractionRunnerHandle;
+   stopAgentEventNotifyBus?: () => Promise<void>;
+   generationRunner?: Schedule;
++  deliveryWorker?: Schedule;
+   renderQueueRunner?: Schedule;
+   materialExtractor?: Schedule;
+ }
+@@ -55,6 +56,17 @@ export async function startBackgroundWorkers(
+     if (required) throw error;
+     console.error('[instrumentation] Generation runner startup failed', error);
+   }
++  try {
++    // Export delivery (cloud upload, share link, Feishu notice). A local
++    // deployment capability, off unless DELIVER_ENABLED is set; imported
++    // dynamically for the same reason as everything else here — the Edge bundle
++    // must never pull in `pg`.
++    const { startExportDeliveryWorker } = await import('@/lib/server/deliver/worker');
++    workers.deliveryWorker = startExportDeliveryWorker();
++  } catch (error) {
++    if (required) throw error;
++    console.error('[instrumentation] Export delivery startup failed', error);
++  }
+   try {
+     // The durable video export queue (RENDER_DURABLE_QUEUE=true): this
+     // process sends queued exports to the render service and follows them.
 diff --git a/lib/store/settings.ts b/lib/store/settings.ts
 index 0796f260b..39a2169a4 100644
 --- a/lib/store/settings.ts
@@ -913,3 +929,17 @@ index 000000000..925cee9a4
 +  console.error('usage: node scripts/fork-patches.mjs <export|sync|resume>');
 +  process.exitCode = 1;
 +}
+diff --git a/tests/server/generation-run/config.test.ts b/tests/server/generation-run/config.test.ts
+index b7214acdb..7e8908307 100644
+--- a/tests/server/generation-run/config.test.ts
++++ b/tests/server/generation-run/config.test.ts
+@@ -19,7 +19,8 @@ describe('generation step deadlines', () => {
+     expect(generationStepDeadlines()).toEqual(STEP_DEADLINES_MS);
+     expect(STEP_DEADLINES_MS).toMatchObject({
+       sceneContent: 300_000,
+-      sceneActions: 180_000,
++      // The fork keeps the pre-split sceneActions budget (see deadline.ts).
++      sceneActions: 300_000,
+       narrationClip: 30_000,
+     });
+     vi.stubEnv(LLM, ' ');

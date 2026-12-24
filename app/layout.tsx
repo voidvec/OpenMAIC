@@ -18,10 +18,11 @@ import { AccessCodeGuard } from '@/components/access-code-guard';
 import { WorkbenchShellExtensionsProvider } from '@/lib/workbench/shell-extensions';
 import { loadLocaleResource } from '@/lib/i18n/load-resource';
 import { LOCALE_COOKIE, resolveRequestLocale } from '@/lib/i18n/resolve-locale';
+import { NativeChatContext } from '@/components/classroom/native-chat-context';
 import { BrandProvider } from '@/lib/brand/brand-context';
 import { brandCssVariables, DEFAULT_BRAND } from '@/lib/brand/brand-config';
 import { getBrand } from '@/lib/server/brand';
-import { isExporterSdkEnabled } from '@/lib/config/feature-flags';
+import { isExporterSdkEnabled, isPiNativeChildRuntimeEnabled } from '@/lib/config/feature-flags';
 import { ExporterSdkProvider } from '@/lib/export/exporter-sdk-provider';
 
 // The UI font is loaded from @fontsource's stylesheet rather than next/font,
@@ -143,7 +144,9 @@ export default async function RootLayout({
                     `lib/workbench/shell-extensions.tsx`). */}
                 <WorkbenchShellExtensionsProvider>
                   <ExporterSdkProvider enabled={isExporterSdkEnabled()}>
-                    <AccessCodeGuard>{children}</AccessCodeGuard>
+                    <NativeChatContext value={isPiNativeChildRuntimeEnabled()}>
+                      <AccessCodeGuard>{children}</AccessCodeGuard>
+                    </NativeChatContext>
                   </ExporterSdkProvider>
                 </WorkbenchShellExtensionsProvider>
                 <Toaster position="top-center" />

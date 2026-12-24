@@ -174,6 +174,7 @@
     "videoQueued": "Waiting in render queue...",
     "videoQueuePosition": "In queue, position {{position}}",
     "videoWarnings": "{{assets}} asset(s) missing and {{diagnostics}} issue(s) in the export report.",
+    "videoSkippedClips": "{{count}} video clip(s) couldn't be included; those slides keep their still image and narration.",
     "videoMp4Success": "Video rendered",
     "videoServiceUnavailable": "Render service not configured — downloaded the project ZIP for local rendering.",
     "videoResolution": "Resolution",
@@ -554,8 +555,6 @@
       "deckLabel": "Scenes",
       "moreActions": "More actions",
       "rename": "Rename",
-      "sceneIncomplete": "This page has incomplete content",
-      "sceneHasErrors": "This page has errors",
       "addPage": "Add page",
       "nextPage": "Next page",
       "prevPage": "Previous page"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "Element references — pick elements to send with your next message",
       "globalTools": "Global tools"
+    },
+    "issues": {
+      "buttonLabel": "Course issues",
+      "buttonLabelWithCount": "Course issues ({{count}})",
+      "summary": "{{count}} issues",
+      "summary_one": "{{count}} issue",
+      "summary_other": "{{count}} issues",
+      "empty": "No issues found in this course.",
+      "goToPage": "Go to {{page}}",
+      "pageLabel": "Page {{index}} · {{title}}",
+      "untitledPage": "Untitled page",
+      "kind": {
+        "speechWithoutAudio": "Narration has no audio",
+        "mediaNotGenerated": "Image or video was not generated",
+        "danglingCue": "An action points at an element that no longer exists",
+        "emptyActions": "Page has no actions",
+        "emptySpeech": "Narration text is empty",
+        "unboundCue": "An action is not bound to an element",
+        "emptyDiscussion": "Discussion has no topic"
+      },
+      "fixWithAgent": "Fix with AI",
+      "fixPrefill": "Please fix the issues in this course.",
+      "loadFailed": "Couldn't check this course for issues."
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "No board notes yet",
     "mobileEmptyHint": "Derivations, formulas and diagrams the teacher adds will appear here",
     "zoomIn": "Zoom in",
-    "zoomOut": "Zoom out"
+    "zoomOut": "Zoom out",
+    "copyAllText": "Copy all text",
+    "copySuccess": "Copied all text to clipboard",
+    "copyError": "Failed to copy text",
+    "copyEmpty": "No text to copy"
   },
   "quiz": {
     "title": "Quiz",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "Failed to create folder",
     "folderRenameFailed": "Failed to rename folder",
     "folderDeleteFailed": "Failed to delete folder",
+    "folderCoursesDeleteFailed": "Deleted {{deleted}} of {{total}} courses, then one could not be deleted. The folder and the remaining courses are still there.",
     "moveFailed": "Failed to move course",
     "emptyFolderHint": "This folder is empty",
     "emptyLibraryHint": "No courses yet — create one above, or import a course.",
+    "libraryUnavailable": "Couldn't load courses",
+    "libraryRefreshFailed": "Couldn't refresh courses",
     "folderNameEmpty": "Folder name cannot be empty",
     "deleteFolderOnly": "Delete folder only",
     "deleteFolderAndCourses": "Delete folder and {{count}} course",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "ASR Provider",
     "asrLanguage": "Recognition Language",
     "browserNativeNote": "Browser Native ASR requires no configuration and is completely free",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "OpenAI-compatible TTS",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (Alibaba Cloud Bailian)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "No transcription result",
     "baseUrlOptional": "Base URL (Optional)",
     "defaultValue": "Default",
-    "voiceMarin": "Recommended - Best Quality",
-    "voiceCedar": "Recommended - Best Quality",
     "voiceAlloy": "Neutral, Balanced",
     "voiceAsh": "Steady, Professional",
     "voiceBallad": "Elegant, Lyrical",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "No text extracted",
-          "description": "No usable text was extracted this time. Check the content or try another file."
+          "description": "No usable text. Try another file"
         },
         "pptx_no_text": {
           "label": "No text found in the PPTX",
-          "description": "This presentation has no editable text or speaker notes. For image-only slides, configure a document service that supports PPTX OCR."
+          "description": "No text to extract. Image-only slides need a parsing service with OCR"
         },
         "processing_interrupted": {
           "label": "Parsing did not finish",
@@ -2487,6 +2515,22 @@
           "description": "This PDF has {{pages}} pages, more than the {{maxPages}}-page parsing limit. Split it and upload the parts, or upload only the chapters you need.",
           "descriptionWithoutCount": "This PDF is over the {{maxPages}}-page parsing limit. Split it and upload the parts, or upload only the chapters you need.",
           "descriptionWithoutLimit": "This PDF has more pages than the parsing service accepts. Split it and upload the parts, or upload only the chapters you need."
+        },
+        "too_complex": {
+          "label": "File too complex",
+          "description": "File too complex. Split it and upload the parts"
+        },
+        "service_unreachable": {
+          "label": "Parsing service unreachable",
+          "description": "Can’t reach the parsing service. Try again later"
+        },
+        "service_credentials": {
+          "label": "Parsing service key or quota problem",
+          "description": "Parsing service key or quota problem. Ask your administrator"
+        },
+        "file_unreadable": {
+          "label": "File damaged or protected",
+          "description": "File damaged or protected. Upload another copy"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "No parser is configured for this file type. Ask an administrator to configure one."
-      }
+      },
+      "parsedLocally": "Parsed locally; scanned pages and formulas may be missing"
     },
     "untitledCourse": "Untitled course",
     "sceneCount": "{{count}} pages",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "Already referenced",
       "remove": "Remove {{name}}",
       "pillHint": "This message references {{name}}",
-      "notAccepted": "The server is temporarily unavailable. Please try again shortly.",
       "reference": "Reference {{name}}",
       "capped": "Showing the first {{count}} — keep typing to narrow it down",
       "classrooms": "Classrooms",
@@ -2610,7 +2654,7 @@
       "materialAttached": "Already in this conversation",
       "materialStaged": "Already on this message",
       "materialsCapped": "Showing the first {{count}} materials — keep typing to narrow it down",
-      "materialUnavailableGuidance": "{{name}} can't be attached. {{guidance}} You can manage it on the knowledge base page."
+      "materialUnavailableGuidance": "{{name}} can't be attached. You can manage it on the knowledge base page. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

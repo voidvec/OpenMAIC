@@ -255,7 +255,7 @@ index ba1e6eaab..787afc210 100644
            <div className="border-t border-gray-200 dark:border-gray-700 pt-3 flex flex-col gap-1.5">
              {serviceEnabled && (
 diff --git a/lib/store/video-render.ts b/lib/store/video-render.ts
-index 93f177594..3df515ba3 100644
+index b73f8f9cf..00b56c3b3 100644
 --- a/lib/store/video-render.ts
 +++ b/lib/store/video-render.ts
 @@ -17,19 +17,23 @@
@@ -282,8 +282,8 @@ index 93f177594..3df515ba3 100644
 +import { useSettingsStore } from '@/lib/store/settings';
  import { observeExportChanges } from '@/lib/video-export-app/observe-export-changes';
  import { resolveExportStageName } from '@/lib/video-export-app/resolve-stage-name';
- 
-@@ -38,7 +42,30 @@ type BuildExportZipResult = import('@/lib/video-export-app/build-export-zip').Bu
+ import { warnAboutExportGaps } from '@/lib/video-export-app/export-warnings';
+@@ -39,7 +43,30 @@ type BuildExportZipResult = import('@/lib/video-export-app/build-export-zip').Bu
  const log = createLogger('VideoRenderStore');
  
  const POLL_INTERVAL_MS = 3000;
@@ -315,7 +315,7 @@ index 93f177594..3df515ba3 100644
  /** Below this percent the extrapolated ETA is too noisy to show. */
  const ETA_MIN_PERCENT = 3;
  /**
-@@ -75,7 +102,11 @@ type ResolvedOptions = Required<RenderOptions>;
+@@ -76,7 +103,11 @@ type ResolvedOptions = Required<RenderOptions>;
  
  const DEFAULT_OPTIONS: ResolvedOptions = {
    resolution: '1080p',
@@ -328,7 +328,7 @@ index 93f177594..3df515ba3 100644
    quality: 'standard',
    burnInSubtitles: false,
  };
-@@ -88,6 +119,50 @@ interface JobStatusResponse {
+@@ -89,6 +120,50 @@ interface JobStatusResponse {
    queuePosition?: number;
    error?: string;
    done?: boolean;
@@ -379,7 +379,7 @@ index 93f177594..3df515ba3 100644
  }
  
  interface VideoRenderState {
-@@ -96,6 +171,12 @@ interface VideoRenderState {
+@@ -97,6 +172,12 @@ interface VideoRenderState {
    percent: number;
    /** Estimated milliseconds remaining, or null while unknown. */
    etaMs: number | null;
@@ -392,7 +392,7 @@ index 93f177594..3df515ba3 100644
    /** Position in the render queue (0 = next), or null when not queued. */
    queuePosition: number | null;
    filename: string | null;
-@@ -109,8 +190,25 @@ interface VideoRenderState {
+@@ -110,8 +191,25 @@ interface VideoRenderState {
    setOptions: (patch: Partial<ResolvedOptions>) => void;
    /** True while a render is in flight (compiling or rendering). */
    isActive: () => boolean;
@@ -420,7 +420,7 @@ index 93f177594..3df515ba3 100644
    reset: () => void;
  }
  
-@@ -161,6 +259,7 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
+@@ -162,6 +260,7 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
    status: 'idle',
    percent: 0,
    etaMs: null,
@@ -428,7 +428,7 @@ index 93f177594..3df515ba3 100644
    queuePosition: null,
    filename: null,
    error: null,
-@@ -191,7 +290,7 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
+@@ -192,7 +291,7 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
      });
    },
  
@@ -437,7 +437,7 @@ index 93f177594..3df515ba3 100644
      // Guard against a duplicate submit — the whole reason state lives here.
      if (inFlight(get().status)) return;
  
-@@ -240,7 +339,12 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
+@@ -237,7 +336,12 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
          const revision = exportRevision;
          const compileStageId = useStageStore.getState().stage?.id;
          const { buildExportZip } = await import('@/lib/video-export-app/build-export-zip');
@@ -450,7 +450,7 @@ index 93f177594..3df515ba3 100644
 +        });
          // Changes during compilation (including reset or switching away and
          // back) cannot repopulate the retry slot with an obsolete snapshot.
-         if (compileStageId && revision === exportRevision) {
+         // Neither may an archive that skipped a video: the video can finish or
 @@ -290,6 +394,14 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
      // (surface the error instead of an unsolicited download). null = fetch threw.
      let submitStatus: number | null = null;
@@ -552,9 +552,9 @@ index 93f177594..3df515ba3 100644
 +      writeLastExport({ elapsedMs, at: Date.now(), filename });
 +      set({ status: 'succeeded', percent: 100, etaMs: 0, lastElapsedMs: elapsedMs });
        toast.success(t('export.videoMp4Success'), { id: toastId });
-       if (missingCount > 0 || errorCount > 0) {
-         toast.warning(t('export.videoWarnings', { assets: missingCount, diagnostics: errorCount }));
-@@ -398,7 +557,9 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
+       warnAboutExportGaps(t, built);
+     } catch (error) {
+@@ -396,7 +555,9 @@ export const useVideoRenderStore = create<VideoRenderState>()((set, get) => ({
          // a ZIP the user didn't ask for, so the failure is honest and retryable.
          const unavailable = submitStatus == null || submitStatus === 501;
          if (unavailable) {
@@ -566,27 +566,24 @@ index 93f177594..3df515ba3 100644
            set({ status: 'idle', percent: 0, etaMs: null });
            toast.info(t('export.videoServiceUnavailable'), { id: toastId });
 diff --git a/lib/video-export-app/build-export-zip.ts b/lib/video-export-app/build-export-zip.ts
-index 321441c99..1f0640587 100644
+index 2540ce521..1d8f8b084 100644
 --- a/lib/video-export-app/build-export-zip.ts
 +++ b/lib/video-export-app/build-export-zip.ts
-@@ -14,8 +14,15 @@
-  *
-  * App-side / impure: reads the store + Dexie and does IO.
-  */
--import { compileVideoTimeline, emitHyperframes, toSrt, toVtt } from '@/lib/video-export';
-+import {
-+  compileVideoTimeline,
-+  emitHyperframes,
+@@ -17,11 +17,13 @@
+ import {
+   compileVideoTimeline,
+   emitHyperframes,
 +  resolveAigcIdentifiers,
-+  toSrt,
-+  toVtt,
-+} from '@/lib/video-export';
+   toSrt,
+   toVtt,
+   type VideoTimeline,
+ } from '@/lib/video-export';
  import { useStageStore } from '@/lib/store';
 +import { isAigcLabelEnabled } from '@/lib/config/aigc-label-preference';
  import type { Locale } from '@/lib/i18n';
  import { resolveExportStageName } from './resolve-stage-name';
  import { createVideoTimelineDeps } from './timeline-deps';
-@@ -80,6 +87,8 @@ async function compileStageIr(options: {
+@@ -88,6 +90,8 @@ async function compileStageIr(options: {
  }): Promise<{
    ir: ReturnType<typeof compileVideoTimeline>;
    stageName: string;
@@ -595,7 +592,7 @@ index 321441c99..1f0640587 100644
    scenes: ReturnType<typeof useStageStore.getState>['scenes'];
    deps: Awaited<ReturnType<typeof createVideoTimelineDeps>>;
  }> {
-@@ -117,7 +126,7 @@ async function compileStageIr(options: {
+@@ -125,7 +129,7 @@ async function compileStageIr(options: {
      },
    );
  
@@ -603,8 +600,8 @@ index 321441c99..1f0640587 100644
 +  return { ir, stageName, stageId: stage.id, scenes, deps };
  }
  
- /** Options for a full export-ZIP build. */
-@@ -127,6 +136,12 @@ export interface BuildExportZipOptions {
+ /**
+@@ -159,6 +163,12 @@ export interface BuildExportZipOptions {
    burnInSubtitles?: boolean;
    /** Locale the card chrome and the emitted document are written in. */
    locale: Locale;
@@ -617,7 +614,7 @@ index 321441c99..1f0640587 100644
  }
  
  /**
-@@ -136,7 +151,7 @@ export interface BuildExportZipOptions {
+@@ -168,7 +178,7 @@ export interface BuildExportZipOptions {
  export async function buildExportZip(
    options: BuildExportZipOptions,
  ): Promise<BuildExportZipResult> {
@@ -626,7 +623,7 @@ index 321441c99..1f0640587 100644
    const { width, height } = VIDEO_RESOLUTIONS[resolution];
  
    // Resolve the chrome before the first await: compiling the IR takes seconds
-@@ -147,13 +162,26 @@ export async function buildExportZip(
+@@ -179,13 +189,26 @@ export async function buildExportZip(
    const cta = configuredVideoExportCta();
  
    // 1. DI deps (Dexie durations + asset presence + measured geometry) → 2. pure compile.
@@ -655,7 +652,7 @@ index 321441c99..1f0640587 100644
    const project = emitHyperframes(ir, {
      width,
      height,
-@@ -161,6 +189,8 @@ export async function buildExportZip(
+@@ -193,6 +216,8 @@ export async function buildExportZip(
      labels,
      locale,
      cta,
@@ -968,7 +965,7 @@ index c7db244ab..3d9140cc1 100644
        } catch (error) {
          if (error instanceof NoScenesError) {
 diff --git a/lib/video-export-app/use-export-video.ts b/lib/video-export-app/use-export-video.ts
-index bfde50181..f99a0430c 100644
+index f9645873b..19a5beb63 100644
 --- a/lib/video-export-app/use-export-video.ts
 +++ b/lib/video-export-app/use-export-video.ts
 @@ -10,13 +10,14 @@
@@ -986,9 +983,9 @@ index bfde50181..f99a0430c 100644
  import { createLogger } from '@/lib/logger';
 +import { resolveSaveTarget, writeSaveTarget, SAVE_DIR_IDS } from '@/lib/download/save-target';
  import { acquireExport, releaseExport } from './export-in-flight';
+ import { warnAboutExportGaps } from './export-warnings';
  import {
-   NoScenesError,
-@@ -34,13 +35,25 @@ export type { VideoResolution };
+@@ -35,13 +36,25 @@ export type { VideoResolution };
  export function useExportVideo() {
    const [exporting, setExporting] = useState(false);
    const { t, locale } = useI18n();
@@ -1015,7 +1012,7 @@ index bfde50181..f99a0430c 100644
        setExporting(true);
        const toastId = toast.loading(t('export.videoCompiling'));
  
-@@ -51,10 +64,11 @@ export function useExportVideo() {
+@@ -52,10 +65,11 @@ export function useExportVideo() {
            resolution,
            burnInSubtitles,
            locale,
@@ -1023,12 +1020,12 @@ index bfde50181..f99a0430c 100644
          });
  
          toast.loading(t('export.videoPackaging'), { id: toastId });
--        saveAs(zipBlob, `${sanitizeFilename(stageName)}-video.zip`);
-+        await writeSaveTarget(target, `${sanitizeFilename(stageName)}-video.zip`, zipBlob);
+-        saveAs(built.zipBlob, `${sanitizeFilename(built.stageName)}-video.zip`);
++        await writeSaveTarget(target, `${sanitizeFilename(built.stageName)}-video.zip`, built.zipBlob);
          toast.success(t('export.videoSuccess'), { id: toastId });
- 
-         if (missingCount > 0 || errorCount > 0) {
-@@ -74,7 +88,7 @@ export function useExportVideo() {
+         warnAboutExportGaps(t, built);
+       } catch (error) {
+@@ -70,7 +84,7 @@ export function useExportVideo() {
          setExporting(false);
        }
      },
@@ -1442,7 +1439,7 @@ index ad3534201..d339a63db 100644
  export const INTERACTIVE_STATIC_MESSAGE_FLAG = '__openmaicInteractiveStatic';
  
 diff --git a/render-service/README.md b/render-service/README.md
-index 6ddeaff86..c51fa656d 100644
+index 1384bc85b..727197c9b 100644
 --- a/render-service/README.md
 +++ b/render-service/README.md
 @@ -218,6 +218,9 @@ includes pages with reported runtime errors. The other codes are `busy_timeout`,
@@ -1573,7 +1570,7 @@ index 000000000..795342fb5
 +  }
 +}
 diff --git a/render-service/src/chunk-executor.ts b/render-service/src/chunk-executor.ts
-index e31c94587..3ddce1478 100644
+index eca4649c4..c22bd3475 100644
 --- a/render-service/src/chunk-executor.ts
 +++ b/render-service/src/chunk-executor.ts
 @@ -25,6 +25,15 @@ import { config } from './config.js';
@@ -1592,7 +1589,7 @@ index e31c94587..3ddce1478 100644
  export const DEFAULT_CHUNK_COUNT = 1;
  export const DEFAULT_CHUNK_WORKERS = 1;
  const SERIAL_CAPTURE_MIN_PARALLEL_FRAMES = String(Number.MAX_SAFE_INTEGER);
-@@ -477,7 +486,7 @@ function toDistributedConfig(
+@@ -465,7 +474,7 @@ function toDistributedConfig(
    input: Pick<ChunkExecutionRequest, 'chunkSizeFrames' | 'maxParallelChunks' | 'targetChunkFrames'>,
  ): DistributedRenderConfig {
    return {
@@ -1601,7 +1598,7 @@ index e31c94587..3ddce1478 100644
      width: dimensions.width,
      height: dimensions.height,
      format: options.format,
-@@ -585,8 +594,10 @@ export async function createRenderPlan(
+@@ -573,8 +582,10 @@ export async function createRenderPlan(
      node: process.version,
      chromium: process.env.PRODUCER_EXPECTED_CHROMIUM_MAJOR ?? 'unknown',
    };
@@ -1612,8 +1609,8 @@ index e31c94587..3ddce1478 100644
 +      `Distributed chunk execution supports fps ${CHUNK_SUPPORTED_FPS.join(', ')}`,
 +    );
    }
-   const planDir = resolve(
-     request.planDir ??
+   const planDir =
+     request.planDir === undefined
 diff --git a/render-service/src/config.ts b/render-service/src/config.ts
 index 7dc415d46..075249488 100644
 --- a/render-service/src/config.ts
@@ -1718,7 +1715,7 @@ index 6d4770d24..a8d459b42 100644
        return `${event.fontFallbackCount ?? 0} font families unavailable; using fallback stacks`;
      case 'render_admission_rejected':
 diff --git a/render-service/src/main.ts b/render-service/src/main.ts
-index d5cccc777..cda451b61 100644
+index 005545698..eca7b366f 100644
 --- a/render-service/src/main.ts
 +++ b/render-service/src/main.ts
 @@ -41,6 +41,10 @@ import {
@@ -1835,18 +1832,18 @@ index d5cccc777..cda451b61 100644
          `chromium=${runtimeVersions.chromium}, ffmpeg=${runtimeVersions.ffmpeg})`,
      );
 diff --git a/render-service/src/render-coordinator.ts b/render-service/src/render-coordinator.ts
-index 58503b17c..1d1eddd9f 100644
+index aaf837b2c..f7192a2b0 100644
 --- a/render-service/src/render-coordinator.ts
 +++ b/render-service/src/render-coordinator.ts
-@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
+@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
  import { mkdtemp, rm } from 'node:fs/promises';
- import { dirname, join } from 'node:path';
+ import { join } from 'node:path';
  import type { ArtifactStore } from './artifact-store.js';
 +import { stampAigcMetadata } from './aigc-metadata.js';
+ import { planPathForProject } from './chunk-executor.js';
  import { config } from './config.js';
  import { sanitizeFailureReason } from './failure-reason.js';
- import type { JobStore } from './job-store.js';
-@@ -24,6 +25,7 @@ import type {
+@@ -25,6 +26,7 @@ import type {
    RenderJobRecord,
    RenderOptions,
    RenderOwnerId,
@@ -1854,8 +1851,8 @@ index 58503b17c..1d1eddd9f 100644
    RenderResourceSettlement,
  } from './types.js';
  
-@@ -64,6 +66,32 @@ function planPathForProject(dir: string): string {
-   );
+@@ -66,6 +68,32 @@ async function removeTemporaryPath(path: string, kind: string): Promise<void> {
+   }
  }
  
 +/**
@@ -1887,7 +1884,7 @@ index 58503b17c..1d1eddd9f 100644
  /** An accepted admission slot, returned by RenderCoordinator.reserve. */
  export interface Reservation {
    readonly admissionIdentity: AdmissionIdentity;
-@@ -329,6 +357,7 @@ export class RenderCoordinator {
+@@ -331,6 +359,7 @@ export class RenderCoordinator {
      id: string,
      outcome: RenderOutcome,
      errorCode?: string,
@@ -1895,7 +1892,7 @@ index 58503b17c..1d1eddd9f 100644
      failureMessage?: string,
    ): void {
      // Deleting the timing entry is also what makes this idempotent. A terminal
-@@ -351,6 +380,7 @@ export class RenderCoordinator {
+@@ -353,6 +382,7 @@ export class RenderCoordinator {
              queueWaitMs: timing.startedAt - timing.submittedAt,
              renderMs: now - timing.startedAt,
            }),
@@ -1903,7 +1900,7 @@ index 58503b17c..1d1eddd9f 100644
        ...(errorCode === undefined ? {} : { errorCode }),
        ...(outcome === 'failed' && failureMessage !== undefined
          ? { failureReason: sanitizeFailureReason(failureMessage) }
-@@ -373,6 +403,7 @@ export class RenderCoordinator {
+@@ -375,6 +405,7 @@ export class RenderCoordinator {
        id,
        result.status,
        result.status === 'failed' ? result.failure.code : undefined,
@@ -1911,7 +1908,7 @@ index 58503b17c..1d1eddd9f 100644
        result.status === 'failed' ? result.failure.message : undefined,
      );
      try {
-@@ -473,6 +504,23 @@ export class RenderCoordinator {
+@@ -477,6 +508,23 @@ export class RenderCoordinator {
          return;
        }
  
@@ -1935,7 +1932,7 @@ index 58503b17c..1d1eddd9f 100644
        await this.artifacts.put(id, outputPath);
        await this.jobs.update(id, {
          status: 'succeeded',
-@@ -485,7 +533,7 @@ export class RenderCoordinator {
+@@ -489,7 +537,7 @@ export class RenderCoordinator {
        });
        // Emitted last: until the terminal write lands, "succeeded" is not yet
        // true, and the catch below would drop the artifact this event describes.
@@ -1944,7 +1941,7 @@ index 58503b17c..1d1eddd9f 100644
      } catch (error) {
        const publicationCommitted = resources?.published === true;
        if (publicationCommitted) {
-@@ -497,7 +545,7 @@ export class RenderCoordinator {
+@@ -501,7 +549,7 @@ export class RenderCoordinator {
            code: 'execution_failed',
            message: error instanceof Error ? error.message : String(error),
          };
@@ -2360,7 +2357,7 @@ index 000000000..9c0ca6d3c
 +  });
 +});
 diff --git a/render-service/test/render-route.test.ts b/render-service/test/render-route.test.ts
-index 3b07b03f6..5e19a9029 100644
+index 600b1befd..d69a06f21 100644
 --- a/render-service/test/render-route.test.ts
 +++ b/render-service/test/render-route.test.ts
 @@ -306,7 +306,8 @@ describe('render HTTP contract through a replaceable executor', () => {
@@ -2672,7 +2669,7 @@ index 000000000..f3b7cca26
 +  });
 +});
 diff --git a/tests/video-export/build-export-zip.test.ts b/tests/video-export/build-export-zip.test.ts
-index d5ea60d63..72db40d9a 100644
+index cbf0222a0..469954617 100644
 --- a/tests/video-export/build-export-zip.test.ts
 +++ b/tests/video-export/build-export-zip.test.ts
 @@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
@@ -2693,7 +2690,7 @@ index d5ea60d63..72db40d9a 100644
  }));
 @@ -58,6 +60,7 @@ beforeEach(() => {
    mocks.createQuizLayoutProbe.mockResolvedValue({ measureQuestionList: vi.fn() });
-   mocks.compileVideoTimeline.mockReturnValue({ diagnostics: [] });
+   mocks.compileVideoTimeline.mockReturnValue({ scenes: [], diagnostics: [] });
    mocks.emitHyperframes.mockReturnValue({ files: [] });
 +  mocks.resolveAigcIdentifiers.mockReturnValue({ provider: 'OpenMAIC', contentId: 'stage-1' });
    mocks.collectVideoAssets.mockResolvedValue({ blobs: new Map(), missing: [] });

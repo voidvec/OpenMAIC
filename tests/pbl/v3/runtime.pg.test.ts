@@ -69,6 +69,20 @@ const mocked = vi.hoisted(() => ({
   modelThinking: [] as unknown[],
   beforeModelFrames: undefined as (() => Promise<void>) | undefined,
 }));
+// The commands are POSIX shell for the Linux sandbox. On Windows the `sh` of Git for Windows
+// runs them, and must not rewrite their arguments as Windows paths.
+const onWindows = process.platform === 'win32';
+const sandboxShell = (command: string, options: { cwd: string; timeout: number }) =>
+  promisify(execFile)(onWindows ? 'sh' : '/bin/sh', ['-c', command], {
+    ...options,
+    ...(onWindows && {
+      env: {
+        ...process.env,
+        MSYS_NO_PATHCONV: '1',
+        PYTHONPATH: join(process.cwd(), 'tests/fixtures/windows-python'),
+      },
+    }),
+  });
 vi.mock('@/lib/persistence/server-provider', () => ({
   getServerPersistenceProvider: async () => ({
     pool: mocked.pool,
@@ -287,7 +301,7 @@ vi.mock('@/lib/server/sandbox/providers/e2b-compatible', () => ({
       mocked.terminals.clear();
     }
     async observeApplication(id: string, _operation: string, command: string) {
-      const { stdout } = await promisify(execFile)('/bin/sh', ['-c', command], {
+      const { stdout } = await sandboxShell(command, {
         cwd: join(mocked.root, id),
         timeout: 5_000,
       });
@@ -298,7 +312,7 @@ vi.mock('@/lib/server/sandbox/providers/e2b-compatible', () => ({
         stderr = '',
         exitCode = 0;
       try {
-        const result = await promisify(execFile)('/bin/sh', ['-c', input.command], {
+        const result = await sandboxShell(input.command, {
           cwd: join(mocked.root, id),
           timeout: 10000,
         });
@@ -3955,7 +3969,9 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
       ).toMatchObject({ revision: 2 });
       expect((await learningView(principal, study.id)).actions).toEqual(['evaluate']);
     });
-    it('gives each producing role only its own files, and records every change it makes', async () => {
+    it('gives each producing role only its own files, and records every change it makes', async (ctx) => {
+      // The workspace file runner needs directory handles, which Windows Python lacks.
+      if (onWindows) return ctx.skip();
       const plan = `## Format\n\n${GREETING_PLAN}\n\n## Check\n\nVerify the greeting.`;
       const study = await freshStudy();
       onTestFinished(() => releasePreparationFixtures([study.id]));
@@ -10730,7 +10746,9 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
     expect(restored.state.collected.greeting!.tests?.id).toBe(tested.tests!.id);
     expect(await service.readText(restored.environment_id!, 'PLAN.md')).toBe(amendedPlan);
   });
-  it('integrates scoped files, command evidence, terminal controls and recovery without project previews', async () => {
+  it('integrates scoped files, command evidence, terminal controls and recovery without project previews', async (ctx) => {
+    // The workspace file runner needs directory handles, which Windows Python lacks.
+    if (onWindows) return ctx.skip();
     const fresh = await freshStudy();
     let row = await store.get(fresh.id, principal.ownerId);
     const environmentId = row.environment_id!;
@@ -13429,7 +13447,9 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
   async function expireArchiveGrace(id: string) {
     await pool.query(
       `UPDATE pbl_v3_studies SET checkpoint_failure=checkpoint_failure ||
-       jsonb_build_object('firstIdleFailureAt',to_char(now()-interval '10 minutes','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) WHERE id=$1`,
+       jsonb_build_object('firstIdleFailureAt',
+         to_char((now() - interval '10 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+       WHERE id=$1`,
       [id],
     );
   }
@@ -15819,13 +15839,16 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
       await releasePreparationFixtures(ids);
     }
   }, 15000);
-  it('renews only authenticated preview activity and preserves revocation and teaching state', async () => {
+  it.each([
+    ['https://app.example.com', undefined],
+    ['http://127.0.0.1:3000', 'http://localhost:3000'],
+  ])('renews only authenticated preview activity: %s, opened from %s', async (configured, page) => {
     const previousApplication = project.application;
     const env = {
       OPENMAIC_SECRET_KEY: 'test-only-secret-'.repeat(3),
       OPENMAIC_PREVIEW_GATEWAY_KEY: 'test-only-gateway-'.repeat(3),
       OPENMAIC_SANDBOX_PREVIEW_ORIGIN: 'https://{id}.preview-example.net',
-      OPENMAIC_APP_ORIGIN: 'https://app.example.com',
+      OPENMAIC_APP_ORIGIN: configured,
     };
     const previous = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
     Object.assign(process.env, env);
@@ -15854,6 +15877,7 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
             environmentId: row.environment_id!,
             port: 8000,
             epoch: await service.workspaceEpoch(row.environment_id!),
+            appOrigin: page,
           }).url,
         );
       } finally {
@@ -15862,11 +15886,18 @@ describe.skipIf(!url)('PBL v3 teaching runtime with real PG', () => {
       const passive = await SandboxService.previewTarget(old.hash.slice(1), old.host);
       expect(passive.authorization).toBeUndefined();
       const document = await SandboxService.previewTarget(old.hash.slice(1), old.host, false, true);
-      expect(document).toMatchObject({ renewableDocument: true, expiresAt: passive.expiresAt });
+      expect(document).toMatchObject({
+        renewableDocument: true,
+        expiresAt: passive.expiresAt,
+        appOrigin: page ?? configured,
+      });
       expect((await store.get(id, principal.ownerId)).last_used_at).toEqual(row.last_used_at);
       const active = await SandboxService.previewTarget(old.hash.slice(1), old.host, true);
       expect(active.expiresAt).toBeGreaterThan(passive.expiresAt);
       expect(active.authorization?.expiresAt).toBe(active.expiresAt);
+      // The renewed grant still answers to the page that opened the preview.
+      const next = await SandboxService.previewTarget(active.authorization!.ticket, old.host);
+      expect(next.appOrigin).toBe(page ?? configured);
       expect(verifyPreviewGrant(active.authorization!.ticket, old.host)).toMatchObject({
         ownerId: principal.ownerId,
         environmentId: row.environment_id,

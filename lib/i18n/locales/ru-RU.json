@@ -174,6 +174,7 @@
     "videoQueued": "Ожидание в очереди рендеринга...",
     "videoQueuePosition": "В очереди, позиция {{position}}",
     "videoWarnings": "Отсутствует ресурсов: {{assets}}; проблем в отчёте об экспорте: {{diagnostics}}.",
+    "videoSkippedClips": "Не удалось включить видеоклипы: {{count}}. На этих слайдах остаются статичное изображение и озвучка.",
     "videoMp4Success": "Видео отрендерено",
     "videoServiceUnavailable": "Сервис рендеринга не настроен — ZIP проекта загружен для локального рендеринга.",
     "videoResolution": "Разрешение",
@@ -554,8 +555,6 @@
       "deckLabel": "Сцены",
       "moreActions": "Ещё действия",
       "rename": "Переименовать",
-      "sceneIncomplete": "Содержимое этой страницы не заполнено",
-      "sceneHasErrors": "На этой странице есть ошибки",
       "addPage": "Добавить страницу",
       "nextPage": "Следующая страница",
       "prevPage": "Предыдущая страница"
@@ -834,6 +833,29 @@
     "dock": {
       "elementRefHint": "Ссылки на элементы — выберите элементы для следующего сообщения",
       "globalTools": "Общие инструменты"
+    },
+    "issues": {
+      "buttonLabel": "Проблемы курса",
+      "buttonLabelWithCount": "Проблемы курса ({{count}})",
+      "summary": "Проблем: {{count}}",
+      "summary_one": "Проблем: {{count}}",
+      "summary_other": "Проблем: {{count}}",
+      "empty": "В этом курсе проблем не найдено.",
+      "goToPage": "Перейти {{page}}",
+      "pageLabel": "Страница {{index}} · {{title}}",
+      "untitledPage": "Безымянная страница",
+      "kind": {
+        "speechWithoutAudio": "У закадрового текста нет аудио",
+        "mediaNotGenerated": "Изображение или видео не создано",
+        "danglingCue": "Действие указывает на элемент, которого больше нет",
+        "emptyActions": "На странице нет действий",
+        "emptySpeech": "Закадровый текст пуст",
+        "unboundCue": "Действие не привязано к элементу",
+        "emptyDiscussion": "У обсуждения нет темы"
+      },
+      "fixWithAgent": "Исправить с ИИ",
+      "fixPrefill": "Пожалуйста, исправьте проблемы в этом курсе.",
+      "loadFailed": "Не удалось проверить проблемы этого курса."
     }
   },
   "whiteboard": {
@@ -855,7 +877,11 @@
     "mobileEmpty": "На доске пока ничего нет",
     "mobileEmptyHint": "Здесь появятся выводы, формулы и схемы, которые добавит преподаватель",
     "zoomIn": "Увеличить",
-    "zoomOut": "Уменьшить"
+    "zoomOut": "Уменьшить",
+    "copyAllText": "Копировать весь текст",
+    "copySuccess": "Весь текст скопирован в буфер обмена",
+    "copyError": "Не удалось скопировать текст",
+    "copyEmpty": "Нет текста для копирования"
   },
   "quiz": {
     "title": "Тест",
@@ -1179,9 +1205,12 @@
     "folderCreateFailed": "Не удалось создать папку",
     "folderRenameFailed": "Не удалось переименовать папку",
     "folderDeleteFailed": "Не удалось удалить папку",
+    "folderCoursesDeleteFailed": "Удалено курсов: {{deleted}} из {{total}}, затем один курс удалить не удалось. Папка и остальные курсы сохранены.",
     "moveFailed": "Не удалось переместить курс",
     "emptyFolderHint": "Эта папка пуста",
     "emptyLibraryHint": "Курсов пока нет — создайте выше или импортируйте курс.",
+    "libraryUnavailable": "Не удалось загрузить курсы",
+    "libraryRefreshFailed": "Не удалось обновить список курсов",
     "folderNameEmpty": "Название папки не может быть пустым",
     "deleteFolderOnly": "Удалить только папку",
     "deleteFolderAndCourses": "Удалить папку и {{count}} курс",
@@ -1428,6 +1457,7 @@
       "tavily": "Tavily",
       "exa": "Exa",
       "firecrawl": "Firecrawl",
+      "jina": "Jina AI",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
@@ -1532,7 +1562,7 @@
     "asrProvider": "Провайдер ASR",
     "asrLanguage": "Язык распознавания",
     "browserNativeNote": "Встроенный ASR браузера не требует настройки и полностью бесплатен",
-    "providerOpenAITTS": "OpenAI TTS (gpt-4o-mini-tts)",
+    "providerOpenAITTS": "TTS, совместимый с OpenAI",
     "providerAzureTTS": "Azure TTS",
     "providerGLMTTS": "GLM TTS",
     "providerQwenTTS": "Qwen TTS (Alibaba Cloud Bailian)",
@@ -1642,8 +1672,6 @@
     "noTranscriptionResult": "Нет результата транскрибирования",
     "baseUrlOptional": "Base URL (необязательно)",
     "defaultValue": "По умолчанию",
-    "voiceMarin": "Рекомендуется — лучшее качество",
-    "voiceCedar": "Рекомендуется — лучшее качество",
     "voiceAlloy": "Нейтральный, сбалансированный",
     "voiceAsh": "Спокойный, профессиональный",
     "voiceBallad": "Элегантный, лиричный",
@@ -2467,11 +2495,11 @@
         },
         "no_text_extracted": {
           "label": "Текст не извлечён",
-          "description": "В этот раз не удалось извлечь пригодный текст. Проверьте содержимое или попробуйте другой файл."
+          "description": "Нет пригодного текста. Попробуйте другой файл"
         },
         "pptx_no_text": {
           "label": "В PPTX не найден текст",
-          "description": "В этой презентации нет редактируемого текста или заметок докладчика. Для слайдов, содержащих только изображения, настройте сервис обработки документов с поддержкой OCR для PPTX."
+          "description": "Нет текста для извлечения. Для слайдов из изображений нужен сервис с OCR"
         },
         "processing_interrupted": {
           "label": "Обработка не завершена",
@@ -2487,6 +2515,22 @@
           "description": "В этом PDF {{pages}} стр. — больше лимита обработки в {{maxPages}} стр. Разделите файл и загрузите части или загрузите только нужные главы.",
           "descriptionWithoutCount": "Этот PDF превышает лимит обработки в {{maxPages}} стр. Разделите файл и загрузите части или загрузите только нужные главы.",
           "descriptionWithoutLimit": "В этом PDF больше страниц, чем принимает сервис обработки. Разделите файл и загрузите части или загрузите только нужные главы."
+        },
+        "too_complex": {
+          "label": "Файл слишком сложный",
+          "description": "Файл слишком сложный. Разделите его и загрузите по частям"
+        },
+        "service_unreachable": {
+          "label": "Сервис обработки недоступен",
+          "description": "Сервис обработки недоступен. Повторите попытку позже"
+        },
+        "service_credentials": {
+          "label": "Проблема с ключом или квотой сервиса обработки",
+          "description": "Проблема с ключом или квотой сервиса обработки. Обратитесь к администратору"
+        },
+        "file_unreadable": {
+          "label": "Файл повреждён или защищён",
+          "description": "Файл повреждён или защищён. Загрузите другую копию"
         }
       },
       "status": {
@@ -2577,7 +2621,8 @@
       },
       "conversationFailure": {
         "serviceUnavailable": "Для этого типа файлов не настроен сервис разбора. Попросите администратора настроить его."
-      }
+      },
+      "parsedLocally": "Обработано локально; сканы и формулы могут отсутствовать"
     },
     "untitledCourse": "未命名课堂",
     "sceneCount": "{{count}} 页",
@@ -2599,7 +2644,6 @@
       "alreadyNamed": "已引用",
       "remove": "移除{{name}}",
       "pillHint": "这条消息引用了「{{name}}」",
-      "notAccepted": "Сервер временно недоступен. Повторите попытку чуть позже.",
       "reference": "引用「{{name}}」",
       "capped": "仅显示前 {{count}} 个，继续输入以缩小范围",
       "classrooms": "Кабинеты",
@@ -2610,7 +2654,7 @@
       "materialAttached": "Уже в этой беседе",
       "materialStaged": "Уже в этом сообщении",
       "materialsCapped": "Показаны первые {{count}} материалов — продолжайте ввод, чтобы сузить список",
-      "materialUnavailableGuidance": "Не удалось прикрепить {{name}}. {{guidance}} Управлять материалом можно на странице базы знаний."
+      "materialUnavailableGuidance": "Не удалось прикрепить {{name}}. Управлять материалом можно на странице базы знаний. {{guidance}}"
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",

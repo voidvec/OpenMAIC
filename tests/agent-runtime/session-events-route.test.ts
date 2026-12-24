@@ -282,6 +282,20 @@ describe('GET per-session events', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('follows a backlog with a comment, long before the next heartbeat', async () => {
+    mocks.readEventsAfterForReplay
+      .mockResolvedValueOnce({ events: [terminalEvent], scanned: 1 })
+      .mockResolvedValue({ events: [], scanned: 0 });
+    const reader = (await call()).body!.getReader();
+    await readChunk(reader);
+    expect(await readChunk(reader)).toContain('id: 4\nevent: session_end');
+    expect(await readChunk(reader)).toContain('event: caught_up');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await readChunk(reader)).toBe(': ping\n\n');
+    await reader.cancel();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('attaching to a terminal backlog immediately schedules the longer fallback interval', async () => {
     // Terminal backoff has an absolute ceiling too: a steer on a terminal
     // session must still converge in bounded time, so pin the constant rather
@@ -303,6 +317,20 @@ describe('GET per-session events', () => {
     expect(mocks.readEventsAfterForReplay).toHaveBeenCalledTimes(2);
     expect(mocks.readEventsAfterForReplay).toHaveBeenLastCalledWith('session-1', 4, 500);
     await reader.cancel();
+  });
+
+  it('keeps the longer interval when a summary follows the terminal event', async () => {
+    const summary = { ...terminalEvent, id: 5, type: 'session_updated' };
+    mocks.readEventsAfterForReplay
+      .mockResolvedValueOnce({ events: [terminalEvent, summary], scanned: 2 })
+      .mockResolvedValue({ events: [], scanned: 0 });
+
+    const response = await call();
+    await vi.advanceTimersByTimeAsync(TERMINAL_POLL_INTERVAL_MS - 1);
+    expect(mocks.readEventsAfterForReplay).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.readEventsAfterForReplay).toHaveBeenCalledTimes(2);
+    await response.body!.cancel();
   });
 
   it('delivers in order from Last-Event-ID and resumes 5s fallback polling after new activity', async () => {

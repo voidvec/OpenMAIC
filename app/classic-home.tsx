@@ -46,6 +46,7 @@ import { useMobileLayout } from '@/lib/adaptive/adaptive-provider';
 import { installPageScrollBoundary } from '@/lib/adaptive/page-scroll-boundary';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { useI18n } from '@/lib/hooks/use-i18n';
+import { useLibraryRecovery } from '@/lib/hooks/use-library-recovery';
 import { useBrand } from '@/lib/brand/brand-context';
 import { useAccessCodeGateOpen } from '@/components/access-code-guard';
 import { LanguageSwitcher } from '@/components/language-switcher';
@@ -95,22 +96,24 @@ import {
   StageListItem,
   listStages,
   deleteStageData,
-  renameStage,
   listFolders,
   createFolder,
   renameFolder,
   deleteFolder,
   setStageFolder,
+  FolderCoursesNotDeletedError,
   FolderNameError,
   LIBRARY_CHANGED_EVENT,
   type DeleteFolderMode,
 } from '@/lib/utils/stage-storage';
+import { apiRenameStage } from '@/lib/live/server-api';
 import type { FolderRecord } from '@/lib/types/folder';
 import { displayNameWidth, FOLDER_NAME_MAX_WIDTH } from '@/lib/utils/folder-name-validation';
 import { FolderCard } from '@/components/discovery/folder-card';
 import { NewFolderDialog } from '@/components/discovery/folder-dialogs';
 import { MoveToFolderMenu } from '@/components/discovery/move-to-folder-menu';
 import { LibrarySkeleton } from '@/components/discovery/library-skeleton';
+import { LibraryUnavailable } from '@/components/discovery/library-unavailable';
 import { LiveInteractiveCover } from '@/components/discovery/live-interactive-cover';
 import { SlideThumbnail } from '@/components/slide-renderer/SlideThumbnail';
 import type { CourseThumbnail } from '@/lib/utils/course-cover';
@@ -264,6 +267,11 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
   // selection so the hero does not flip between full-screen and compact as the
   // two async reads land (avoids a visible layout shift on first paint).
   const [hydrated, setHydrated] = useState(false);
+  // Whether the courses were ever read: without that, an empty list says
+  // nothing about the library.
+  const [coursesRead, setCoursesRead] = useState(false);
+  const [failedReads, setFailedReads] = useState({ courses: false, folders: false });
+  const libraryUnavailable = hydrated && !coursesRead;
   const [currentFolderId, setCurrentFolderId] = useState<string | undefined>(undefined);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const newFolderButtonRef = useRef<HTMLButtonElement>(null);
@@ -291,10 +299,12 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
     try {
       const list = await listStages();
       setClassrooms(list);
+      setCoursesRead(true);
+      setFailedReads((prev) => ({ ...prev, courses: false }));
       retainThumbnails(new Set(list.map((c) => c.id)));
     } catch (err) {
       log.error('Failed to load classrooms:', err);
-      toast.error('Persistence is unavailable. Saved classrooms could not be loaded.');
+      setFailedReads((prev) => ({ ...prev, courses: true }));
     }
   };
 
@@ -307,10 +317,18 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
   const loadFolders = async () => {
     try {
       setFolders(await listFolders());
+      setFailedReads((prev) => ({ ...prev, folders: false }));
     } catch (err) {
       log.error('Failed to load folders:', err);
+      setFailedReads((prev) => ({ ...prev, folders: true }));
     }
   };
+  const loadLibrary = () => Promise.all([loadClassrooms(), loadFolders()]);
+  useLibraryRecovery({
+    failed: failedReads.courses || failedReads.folders,
+    shown: coursesRead,
+    read: loadLibrary,
+  });
 
   // Capture the active folder when an import starts so the imported course
   // lands in that folder, not whichever folder is active when the async import
@@ -401,7 +419,7 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
 
   const handleRename = async (id: string, newName: string) => {
     try {
-      await renameStage(id, newName);
+      await apiRenameStage(id, newName);
       setClassrooms((prev) => prev.map((c) => (c.id === id ? { ...c, name: newName } : c)));
     } catch (err) {
       log.error('Failed to rename classroom:', err);
@@ -452,7 +470,11 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
       if (currentFolderId === folder.id) setCurrentFolderId(undefined);
     } catch (err) {
       log.error('Failed to delete folder:', err);
-      toast.error(t('classroom.folderDeleteFailed'));
+      toast.error(
+        err instanceof FolderCoursesNotDeletedError
+          ? t('classroom.folderCoursesDeleteFailed', { deleted: err.deleted, total: err.total })
+          : t('classroom.folderDeleteFailed'),
+      );
     } finally {
       // Always refresh authoritative state: in 'remove' mode a partial failure
       // may have durably deleted some courses before throwing, and the UI must
@@ -1152,7 +1174,7 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
                   </span>
                 </>
               )}
-              {hydrated ? (
+              {libraryUnavailable ? null : hydrated ? (
                 <span className="text-[11px] tabular-nums opacity-60">
                   {currentFolder ? currentFolderClassrooms.length : classrooms.length}
                 </span>
@@ -1308,6 +1330,11 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
             >
               {!hydrated ? (
                 <LibrarySkeleton />
+              ) : libraryUnavailable ? (
+                <LibraryUnavailable
+                  onRetry={loadLibrary}
+                  className={mobile ? 'pt-[12vh]' : 'pt-4 pb-1.5'}
+                />
               ) : folders.length === 0 && classrooms.length === 0 && pendingRuns.length === 0 ? (
                 <div className="pt-8 pb-2 text-center text-[13px] text-muted-foreground/60">
                   {mobile ? (
@@ -1619,7 +1646,12 @@ export function ClassicHomePage({ maxDocumentBytes }: { maxDocumentBytes: number
       )}
 
       {/* Footer — flows with content, at the very end */}
-      <div className="home-footer mt-auto pt-12 pb-4 text-center text-xs text-muted-foreground/40">
+      <div
+        className={cn(
+          'home-footer mt-auto pb-4 text-center text-xs text-muted-foreground/40',
+          libraryUnavailable ? 'pt-5' : 'pt-12',
+        )}
+      >
         {brand.productName} Open Source Project
       </div>
     </div>

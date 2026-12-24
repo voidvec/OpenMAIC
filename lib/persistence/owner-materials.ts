@@ -28,6 +28,9 @@
  * reclaim removes. Rows reserved before the pool still name an object, which
  * the reclaim deletes first, then the reservation, so a crash mid-reclaim never
  * loses the pointer to the bytes.
+ *
+ * An upload sent in parts reserves its row the same way and keeps the parts
+ * on it (`upload`) until it is complete; see `lib/server/materials/uploads.ts`.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -39,13 +42,20 @@ import {
   type ConnectableQueryable,
 } from '@openmaic/storage/server/reference';
 
+import { buildDocumentBundle, bundleTruncation } from '@/lib/document/bundle';
+import type { MaterialExtractionFallback } from '@/lib/types/material-extraction-failure';
 import type { BinaryBlob } from '@openmaic/dsl';
 import type { WithTransaction } from '@openmaic/storage/document/pg';
 import type { AssetStore } from '@openmaic/storage';
 
-import { MATERIAL_ROOT_KIND, withMaterialRoots } from './material-roots';
-import { CLASSIC_EXTRACTION_SQL, usesClassicExtraction } from './material-extraction-format';
-import { statusJson } from './owner-material-extraction';
+import { MATERIAL_ROOT_KIND, withMaterialRoots, type MaterialRootScope } from './material-roots';
+import { libraryExtractionStatus, publicExtractionFailure } from './material-extraction-format';
+import {
+  startExtractionSql,
+  statusJson,
+  type OwnerExtractionResult,
+  type OwnerMaterialOrigin,
+} from './owner-material-extraction';
 import { assetPrincipalForOwner } from './owner-assets';
 import { ensureOwnerMergeSchema, fenceOwnerWrite, forwardOwnerWrite } from './owner-merges';
 
@@ -112,6 +122,10 @@ export interface OwnerMaterialExtraction {
   truncated?: OwnerMaterialTruncation;
   /** The extractor that produced the result. */
   extractor?: string;
+  /** Set when `extractor` only stood in for the configured service, which failed. */
+  fallback?: MaterialExtractionFallback;
+  /** `home` when it was uploaded for a course (internal); absent otherwise. */
+  origin?: OwnerMaterialOrigin;
   /**
    * What picked and ran the extractor (internal): the material's type and the
    * owner's extraction services. A ready extraction of the same bytes is
@@ -122,7 +136,7 @@ export interface OwnerMaterialExtraction {
   resultKey?: string;
   /** The stored result's size in bytes: it counts against the owner's byte quota. */
   resultBytes?: number;
-  /** When the running attempt claimed it, epoch ms (internal). */
+  /** When the running attempt claimed it, or last waited for its turn; epoch ms (internal). */
   claimedAt?: number;
   /** Epoch ms of the last change. */
   updatedAt?: number;
@@ -161,7 +175,7 @@ export interface OwnerMaterialView {
   mediaKind: 'document' | 'media';
   extraction?: Omit<
     OwnerMaterialExtraction,
-    'identityKey' | 'resultKey' | 'claimedAt' | 'imagesRetryable'
+    'identityKey' | 'resultKey' | 'claimedAt' | 'imagesRetryable' | 'origin'
   >;
   createdAt: string;
 }
@@ -195,6 +209,25 @@ export interface RegisterOwnerMaterialInput {
   originalName?: string;
   ossKey: string;
   extraction?: OwnerMaterialExtraction;
+  /** A folder of the owner's, which the caller holds a lock on. */
+  folderId?: string | null;
+  /** Set for an upload sent in parts. */
+  upload?: OwnerMaterialUpload;
+}
+
+/** One part received: a pending entry of the owner's pool. */
+export interface OwnerMaterialUploadPart {
+  assetId: string;
+  bytes: number;
+  sha256: string;
+}
+
+/** An upload sent in parts, as its row records it until it is complete. */
+export interface OwnerMaterialUpload {
+  /** The whole file's digest, when the uploader declared it. */
+  sha256?: string;
+  /** By part number, from 1. */
+  parts: Record<string, OwnerMaterialUploadPart>;
 }
 
 export const OWNER_MATERIAL_SCHEMA = `
@@ -348,6 +381,41 @@ $$;
 
 `;
 
+/**
+ * Version 6: a sequence number for readers, and uploads sent in parts.
+ *
+ * `rev` goes up by one with every change a reader sees, whoever makes it: a
+ * trigger counts, so the extraction workers, the older routes and a process
+ * of an earlier version all do. A worker's heartbeat is not such a change.
+ *
+ * `upload` is set only while a material is being sent in parts
+ * (`lib/server/materials/uploads.ts`): the declared digest, if any, and the
+ * pending pool entry, size and digest of each part received.
+ */
+const OWNER_MATERIAL_REVISION = `
+ALTER TABLE owner_material ADD COLUMN IF NOT EXISTS rev BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE owner_material ADD COLUMN IF NOT EXISTS upload JSONB;
+
+CREATE OR REPLACE FUNCTION openmaic_bump_owner_material_revision() RETURNS trigger AS $$
+BEGIN
+  NEW.rev := OLD.rev + 1;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS openmaic_owner_material_revision_trigger ON owner_material;
+
+CREATE TRIGGER openmaic_owner_material_revision_trigger
+BEFORE UPDATE ON owner_material
+FOR EACH ROW
+WHEN ((OLD.display_name, OLD.original_name, OLD.folder_id, OLD.status,
+       OLD.extraction->>'status', OLD.deleted_at, OLD.upload)
+  IS DISTINCT FROM
+      (NEW.display_name, NEW.original_name, NEW.folder_id, NEW.status,
+       NEW.extraction->>'status', NEW.deleted_at, NEW.upload))
+EXECUTE FUNCTION openmaic_bump_owner_material_revision();
+`;
+
 // Historical v5 retention DDL remains unchanged for ledger compatibility;
 // the column has no runtime membership, processing or lifecycle semantics.
 export const OWNER_MATERIAL_MIGRATIONS: SchemaMigrationSet = {
@@ -358,6 +426,7 @@ export const OWNER_MATERIAL_MIGRATIONS: SchemaMigrationSet = {
     { version: 3, name: 'extraction_lease', up: OWNER_MATERIAL_EXTRACTION_LEASE },
     { version: 4, name: 'touched_at', up: OWNER_MATERIAL_TOUCHED_AT },
     { version: 5, name: 'material_library', up: OWNER_MATERIAL_LIBRARY },
+    { version: 6, name: 'revision', up: OWNER_MATERIAL_REVISION },
   ],
 };
 
@@ -439,15 +508,82 @@ export function materialMediaKind(mime: string | null | undefined): 'document' |
   return value.startsWith('audio/') || value.startsWith('video/') ? 'media' : 'document';
 }
 
+/** What a finished extraction in the asset pool says of itself, as the materials API states it. */
+function publicResult(
+  record: OwnerMaterialRecord,
+  result: OwnerExtractionResult,
+): Partial<OwnerMaterialExtraction> {
+  const pages = result.stats.pages;
+  const pageCount = typeof pages === 'number' && pages > 0 ? pages : undefined;
+  // A course gets what a recording's keyframes show as text, not the images.
+  const images = materialMediaKind(record.mime) === 'media' ? [] : result.derivatives;
+  const alone = buildDocumentBundle([
+    {
+      source: {
+        id: record.id,
+        name: record.originalName ?? record.id,
+        size: record.bytes,
+        ...(record.mime ? { mimeType: record.mime } : {}),
+        order: 0,
+      },
+      // Only the lengths count here.
+      text: '',
+      rawTextLength: result.text.chars,
+      ...(pageCount ? { pageCount } : {}),
+      images: images.map(({ id, pageNumber = 1 }) => ({ id, src: '', pageNumber })),
+    },
+  ]);
+  const truncated = bundleTruncation(alone);
+  return {
+    textChars: result.text.chars,
+    ...(pageCount ? { pageCount } : {}),
+    imageCount: images.length,
+    ...(Object.keys(truncated).length > 0 ? { truncated } : {}),
+    extractor: result.extractor.id,
+    ...(result.fallback ? { fallback: result.fallback } : {}),
+    updatedAt: result.completedAt,
+  };
+}
+
+/** The status the materials API states, one set of names for both formats. */
+function publicStatus(status: OwnerMaterialExtractionStatus): OwnerMaterialExtractionStatus {
+  const library = libraryExtractionStatus(status);
+  return library === 'done'
+    ? 'ready'
+    : library === 'pending' || library === 'running'
+      ? 'extracting'
+      : library;
+}
+
+function publicExtraction(record: OwnerMaterialRecord): OwnerMaterialView['extraction'] {
+  if (!record.extraction) return undefined;
+  const {
+    identityKey: _identityKey,
+    resultKey: _resultKey,
+    claimedAt: _claimedAt,
+    imagesRetryable: _imagesRetryable,
+    origin: _origin,
+    error: _error,
+    errorCode: _errorCode,
+    reasonCode: _reasonCode,
+    reasonValues: _reasonValues,
+    ...extraction
+  } = record.extraction;
+  const status = publicStatus(extraction.status);
+  if (status === 'failed') {
+    return { ...extraction, status, ...publicExtractionFailure(record.extraction) };
+  }
+  return {
+    ...extraction,
+    status,
+    ...(status === 'ready' && record.extractionResult
+      ? publicResult(record, record.extractionResult)
+      : {}),
+  };
+}
+
 export function publicMaterial(record: OwnerMaterialRecord): OwnerMaterialView {
-  const extraction = record.extraction ? { ...record.extraction } : undefined;
-  delete extraction?.identityKey;
-  delete extraction?.resultKey;
-  delete extraction?.claimedAt;
-  delete extraction?.imagesRetryable;
-  // Preserve the classic composer error contract; library views and tools
-  // independently strip diagnostics from every source format.
-  if (!usesClassicExtraction(record)) delete extraction?.error;
+  const extraction = publicExtraction(record);
   return {
     materialId: record.id,
     kind: record.kind,
@@ -596,64 +732,74 @@ export async function registerOwnerMaterial(
   input: RegisterOwnerMaterialInput,
   limits: OwnerMaterialRegistrationLimits,
 ): Promise<OwnerMaterialRecord> {
-  const withTransaction = nodePostgresTransaction(queryable);
-  return withTransaction(async (tx) => {
+  return nodePostgresTransaction(queryable)(async (tx) => {
     // The identity lock first, as every owner write takes it: a registration
     // racing a claim of this owner lands before the claim (and is moved) or
     // is refused -- see ./owner-merges.ts.
     await fenceOwnerWrite(tx, input.ownerId);
-    // hashtextextended is 64-bit (hashtext is 32-bit and could block unrelated
-    // owners on a collision); the lock is transaction-scoped and releases on
-    // commit or rollback.
-    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-      ownerMaterialQuotaLockKey(input.ownerId),
-    ]);
+    return registerOwnerMaterialIn(tx, input, limits);
+  });
+}
 
-    // An extraction's stored result counts as the owner's bytes too.
-    const usage = await tx.query<{ count: number | string; total_bytes: number | string }>(
-      `SELECT COUNT(*)::text AS count,
+/** {@link registerOwnerMaterial} in a transaction that holds the owner's fence. */
+export async function registerOwnerMaterialIn(
+  tx: Queryable,
+  input: RegisterOwnerMaterialInput,
+  limits: OwnerMaterialRegistrationLimits,
+): Promise<OwnerMaterialRecord> {
+  // hashtextextended is 64-bit (hashtext is 32-bit and could block unrelated
+  // owners on a collision); the lock is transaction-scoped and releases on
+  // commit or rollback.
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+    ownerMaterialQuotaLockKey(input.ownerId),
+  ]);
+
+  // An extraction's stored result counts as the owner's bytes too.
+  const usage = await tx.query<{ count: number | string; total_bytes: number | string }>(
+    `SELECT COUNT(*)::text AS count,
               COALESCE(SUM(bytes + COALESCE((extraction->>'resultBytes')::double precision, 0)), 0)::text
                 AS total_bytes
          FROM owner_material
         WHERE owner_id = $1 AND kind = 'source' AND deleted_at IS NULL`,
-      [input.ownerId],
-    );
-    const count = Number(usage.rows[0]?.count ?? 0);
-    const totalBytes = Number(usage.rows[0]?.total_bytes ?? 0);
-    if (count >= limits.maxCount) {
-      throw new MaterialQuotaExceededError('count', limits.maxCount);
-    }
-    if (totalBytes + input.bytes > limits.maxTotalBytes) {
-      throw new MaterialQuotaExceededError('bytes', limits.maxTotalBytes);
-    }
+    [input.ownerId],
+  );
+  const count = Number(usage.rows[0]?.count ?? 0);
+  const totalBytes = Number(usage.rows[0]?.total_bytes ?? 0);
+  if (count >= limits.maxCount) {
+    throw new MaterialQuotaExceededError('count', limits.maxCount);
+  }
+  if (totalBytes + input.bytes > limits.maxTotalBytes) {
+    throw new MaterialQuotaExceededError('bytes', limits.maxTotalBytes);
+  }
 
-    const inserted = await tx.query<RawOwnerMaterialRow>(
-      `INSERT INTO owner_material
+  const inserted = await tx.query<RawOwnerMaterialRow>(
+    `INSERT INTO owner_material
          (id, owner_id, kind, derived_from, mime, bytes, original_name,
-          oss_key, sha256, status, extraction, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, 'uploading', $9::jsonb, $10)
+          oss_key, sha256, status, extraction, created_at, folder_id, upload)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, 'uploading', $9::jsonb, $10, $11, $12::jsonb)
        RETURNING ${OWNER_MATERIAL_COLUMNS}`,
-      [
-        input.id,
-        input.ownerId,
-        input.kind,
-        input.derivedFrom ?? null,
-        input.mime ?? null,
-        input.bytes,
-        input.originalName ?? null,
-        input.ossKey,
-        input.extraction ? encodeJson(input.extraction, 'owner material extraction') : null,
-        Date.now(),
-      ],
-    );
-    return ownerMaterialRowToRecord(inserted.rows[0]);
-  });
+    [
+      input.id,
+      input.ownerId,
+      input.kind,
+      input.derivedFrom ?? null,
+      input.mime ?? null,
+      input.bytes,
+      input.originalName ?? null,
+      input.ossKey,
+      input.extraction ? encodeJson(input.extraction, 'owner material extraction') : null,
+      Date.now(),
+      input.folderId ?? null,
+      input.upload ? JSON.stringify(input.upload) : null,
+    ],
+  );
+  return ownerMaterialRowToRecord(inserted.rows[0]);
 }
 
 /**
  * Finalize a reservation whose bytes were stored in the material byte store:
  * the row shape uploads had before the asset pool (`oss_key`, no pointer, no
- * root). The default upload route keeps this classic storage/result contract.
+ * root). No upload writes this format any more; rows it made stay readable.
  * Reserved bytes may only shrink.
  */
 export async function finalizeOwnerMaterial(
@@ -708,8 +854,8 @@ export async function allocateOwnerMaterialBytes(
 
 /**
  * Publish an upload: its pool pointer, its `('material', id)` root, `'ready'`
- * and its extraction queued (`pending`, for the owner extraction scanner), in
- * one transaction (see `./material-roots.ts` for the fence and lock order).
+ * and its extraction queued (`pending`, for the owner extraction scanner; left
+ * `idle` with `extract: false`), in one transaction (see `./material-roots.ts` for the fence and lock order).
  * Refused, writing nothing, unless the row is still this owner's live
  * reservation with room for the bytes and no pointer yet -- a publication
  * never replaces a pointer. Reserved bytes may only shrink.
@@ -720,47 +866,72 @@ export async function publishOwnerMaterialUpload(
   persistence: Pick<OwnerMaterialPersistence, 'withTransaction'>,
   ownerId: string,
   materialId: string,
-  input: { assetId: string; bytes: number; sha256: string },
+  input: StoredOwnerMaterialBytes,
+  options: PublishOwnerMaterialOptions = {},
 ): Promise<OwnerMaterialRecord | 'refused'> {
   return withMaterialRoots(
     persistence,
     { ownerId, fence: 'request', materialIds: [materialId] },
-    async ({ tx, ownerId: owner, changeRoots }) => {
-      const current = await tx.query<{
-        owner_id: string;
-        status: string;
-        deleted_at: number | string | null;
-        bytes: number | string;
-        asset_id: string | null;
-      }>(
-        `SELECT owner_id, status, deleted_at, bytes, asset_id
+    (scope) => publishOwnerMaterialUploadIn(scope, materialId, input, options),
+  );
+}
+
+/** An upload's bytes, stored in a pending entry of the owner's pool. */
+export interface StoredOwnerMaterialBytes {
+  assetId: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface PublishOwnerMaterialOptions {
+  extract?: boolean;
+  origin?: OwnerMaterialOrigin;
+}
+
+/** {@link publishOwnerMaterialUpload} in a transaction that locked the material. Its one root call. */
+export async function publishOwnerMaterialUploadIn(
+  { tx, ownerId: owner, changeRoots }: MaterialRootScope,
+  materialId: string,
+  input: StoredOwnerMaterialBytes,
+  { extract = true, origin = 'library' }: PublishOwnerMaterialOptions = {},
+): Promise<OwnerMaterialRecord | 'refused'> {
+  const extraction: OwnerMaterialExtraction = {
+    status: extract ? 'pending' : 'idle',
+    ...(origin === 'home' ? { origin } : {}),
+  };
+  const current = await tx.query<{
+    owner_id: string;
+    status: string;
+    deleted_at: number | string | null;
+    bytes: number | string;
+    asset_id: string | null;
+  }>(
+    `SELECT owner_id, status, deleted_at, bytes, asset_id
            FROM owner_material
           WHERE id = $1`,
-        [materialId],
-      );
-      const row = current.rows[0];
-      if (
-        !row ||
-        row.owner_id !== owner ||
-        row.status !== 'uploading' ||
-        row.deleted_at !== null ||
-        Number(row.bytes) < input.bytes ||
-        row.asset_id !== null
-      ) {
-        return 'refused' as const;
-      }
-      await changeRoots({ add: [{ materialId, assetIds: [input.assetId] }] });
-      const published = await tx.query<RawOwnerMaterialRow>(
-        `UPDATE owner_material
+    [materialId],
+  );
+  const row = current.rows[0];
+  if (
+    !row ||
+    row.owner_id !== owner ||
+    row.status !== 'uploading' ||
+    row.deleted_at !== null ||
+    Number(row.bytes) < input.bytes ||
+    row.asset_id !== null
+  ) {
+    return 'refused' as const;
+  }
+  await changeRoots({ add: [{ materialId, assetIds: [input.assetId] }] });
+  const published = await tx.query<RawOwnerMaterialRow>(
+    `UPDATE owner_material
             SET bytes = $2, sha256 = $3, status = 'ready', asset_id = $4,
-                extraction = $5::jsonb
+                extraction = $5::jsonb, upload = NULL
           WHERE id = $1
           RETURNING ${OWNER_MATERIAL_COLUMNS}`,
-        [materialId, input.bytes, input.sha256, input.assetId, statusJson('pending')],
-      );
-      return ownerMaterialRowToRecord(published.rows[0]!);
-    },
+    [materialId, input.bytes, input.sha256, input.assetId, JSON.stringify(extraction)],
   );
+  return ownerMaterialRowToRecord(published.rows[0]!);
 }
 
 /**
@@ -831,15 +1002,8 @@ export async function abandonOwnerMaterial(
   persistence: Pick<OwnerMaterialPersistence, 'withTransaction'>,
   ownerId: string,
   materialId: string,
-  deleteBytes?: (key: string) => Promise<void>,
 ): Promise<void> {
-  await deleteUploadingRow(
-    persistence,
-    ownerId,
-    materialId,
-    false,
-    deleteBytes ? { deleteBytes } : undefined,
-  );
+  await deleteUploadingRow(persistence, ownerId, materialId);
 }
 
 /** List the owner's ready library materials, newest first. */
@@ -1054,7 +1218,8 @@ export async function touchOwnerMaterial(
 /**
  * Start the extraction of the given ready materials of `ownerId` whose
  * extraction is in one of the `from` states: `idle` (a run starts what was
- * never started), `failed` (a Retry). Answers the ids it started.
+ * never started), `failed` (a Retry). Each is queued in the format it has.
+ * Answers the ids it started.
  */
 export async function startOwnerMaterialExtractions(
   queryable: Queryable,
@@ -1065,16 +1230,15 @@ export async function startOwnerMaterialExtractions(
   if (materialIds.length === 0 || from.length === 0) return [];
   const result = await queryable.query<{ id: string }>(
     `UPDATE owner_material
-        SET extraction = jsonb_build_object('status', 'extracting', 'updatedAt', $3::double precision),
-            extraction_worker = NULL,
-            extraction_heartbeat_at = NULL
+        SET ${startExtractionSql('$5', '$3')}
       WHERE id = ANY($1::text[])
+        AND kind = 'source'
         AND status = 'ready'
         AND deleted_at IS NULL
         AND COALESCE(extraction->>'status', 'idle') = ANY($2::text[])
-        AND owner_id = $4 AND ${CLASSIC_EXTRACTION_SQL}
+        AND owner_id = $4
       RETURNING id`,
-    [[...materialIds], [...from], Date.now(), ownerId],
+    [[...materialIds], [...from], Date.now(), ownerId, statusJson('pending')],
   );
   return result.rows.map((row) => row.id);
 }
@@ -1180,22 +1344,28 @@ export async function claimOwnerMaterialExtraction(
 /**
  * Keep a held extraction's lease. False once the attempt no longer holds it:
  * the material was deleted, its extraction restarted, or another attempt took
- * it over; the attempt then drops its work.
+ * it over; the attempt then drops its work. An attempt that still waits for
+ * its turn (`waiting`) counts from now, so a run that needs the material does
+ * not count the wait as extraction time.
  */
 export async function heartbeatOwnerMaterialExtraction(
   queryable: Queryable,
   materialId: string,
   lease: string,
+  { waiting = false }: { waiting?: boolean } = {},
 ): Promise<boolean> {
   const result = await queryable.query(
     `UPDATE owner_material
-        SET extraction_heartbeat_at = $3
+        SET extraction_heartbeat_at = $3,
+            extraction = CASE WHEN $4::boolean
+              THEN extraction || jsonb_build_object('claimedAt', $3::double precision)
+              ELSE extraction END
       WHERE id = $1
         AND extraction_worker = $2
         AND extraction->>'status' = 'extracting'
         AND deleted_at IS NULL
       RETURNING id`,
-    [materialId, lease, Date.now()],
+    [materialId, lease, Date.now(), waiting],
   );
   return result.rows.length > 0;
 }

@@ -387,7 +387,28 @@ describe('the list', () => {
     await page.dispose();
   });
 
-  it('shows the usage as one bar with the file count, the per-file limits on the upload, the pool quota below', async () => {
+  it('says in the row when a file was parsed locally because the service was unavailable', async () => {
+    library = () =>
+      json({
+        materials: [
+          source('service'),
+          source('local', { extraction: { status: 'done', parsedLocally: true } }),
+        ],
+        limits: LIMITS,
+      });
+    const page = await openPage();
+    expect(page.query('kb-parsed-locally-service')).toBeNull();
+    expect(page.query('kb-parsed-locally-local')!.textContent).toBe(
+      'workspace.knowledgeBase.parsedLocally',
+    );
+    // Its content is there all the same.
+    expect(page.query('kb-status-local')!.textContent).toBe(
+      'workspace.knowledgeBase.status.searchable',
+    );
+    await page.dispose();
+  });
+
+  it('shows the usage as one bar with the file count and the per-file limits on the upload', async () => {
     const page = await openPage();
     const bar = page.query('kb-usage-bar')!;
     expect(bar.getAttribute('role')).toBe('progressbar');
@@ -407,41 +428,8 @@ describe('the list', () => {
       'workspace.knowledgeBase.limits.perFile{"document":"50 MB","media":"50 MB"}',
     );
     expect(page.query('kb-upload-limits')?.className).toContain('md:hidden');
-    // The pool quota is its own line, outside the usage group and its bar.
-    const storage = page.query('kb-file-storage')!;
-    expect(storage.textContent).toBe(
-      'workspace.knowledgeBase.usage.fileStorage{"used":"4 KB","max":"10 GB"}',
-    );
-    expect(page.query('kb-usage')!.contains(storage)).toBe(false);
-    await page.dispose();
-  });
-
-  it('shows the file storage line without a pool quota, at zero, and not without pool usage', async () => {
-    const withLimits = (limits: Record<string, unknown>) => {
-      library = (params) =>
-        json({
-          materials: [source('a')],
-          ...(params.get('limits') === '0' ? {} : { limits: { ...LIMITS, ...limits } }),
-        });
-    };
-
-    withLimits({ assetQuotaBytes: null });
-    let page = await openPage();
-    expect(page.query('kb-file-storage')?.textContent).toBe(
-      'workspace.knowledgeBase.usage.fileStorageUnlimited{"used":"4 KB"}',
-    );
-    await page.dispose();
-
-    withLimits({ assetUsedBytes: 0 });
-    page = await openPage();
-    expect(page.query('kb-file-storage')?.textContent).toBe(
-      'workspace.knowledgeBase.usage.fileStorage{"used":"0 B","max":"10 GB"}',
-    );
-    await page.dispose();
-
-    withLimits({ assetUsedBytes: undefined });
-    page = await openPage();
-    expect(page.query('kb-usage')).not.toBeNull();
+    // The file storage meter (asset pool) is intentionally not shown until a
+    // user-facing management interface is available. See THU-MAIC/OpenMAIC#2578.
     expect(page.query('kb-file-storage')).toBeNull();
     await page.dispose();
   });

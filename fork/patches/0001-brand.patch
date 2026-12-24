@@ -25,20 +25,20 @@ index 164a2d00f..3ec2487d1 100644
    --secondary: oklch(0.269 0 0);
    --secondary-foreground: oklch(0.985 0 0);
 diff --git a/app/layout.tsx b/app/layout.tsx
-index 281deb642..ee0c078d0 100644
+index 39b33504f..6b8ff6e50 100644
 --- a/app/layout.tsx
 +++ b/app/layout.tsx
-@@ -18,6 +18,9 @@ import { AccessCodeGuard } from '@/components/access-code-guard';
- import { WorkbenchShellExtensionsProvider } from '@/lib/workbench/shell-extensions';
+@@ -19,6 +19,9 @@ import { WorkbenchShellExtensionsProvider } from '@/lib/workbench/shell-extensio
  import { loadLocaleResource } from '@/lib/i18n/load-resource';
  import { LOCALE_COOKIE, resolveRequestLocale } from '@/lib/i18n/resolve-locale';
+ import { NativeChatContext } from '@/components/classroom/native-chat-context';
 +import { BrandProvider } from '@/lib/brand/brand-context';
 +import { brandCssVariables, DEFAULT_BRAND } from '@/lib/brand/brand-config';
 +import { getBrand } from '@/lib/server/brand';
- import { isExporterSdkEnabled } from '@/lib/config/feature-flags';
+ import { isExporterSdkEnabled, isPiNativeChildRuntimeEnabled } from '@/lib/config/feature-flags';
  import { ExporterSdkProvider } from '@/lib/export/exporter-sdk-provider';
  
-@@ -48,18 +51,53 @@ import './slide-fonts';
+@@ -49,18 +52,53 @@ import './slide-fonts';
   */
  const THEME_INIT_SCRIPT = `try{var t=localStorage.getItem('theme');if(t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}`;
  
@@ -103,7 +103,7 @@ index 281deb642..ee0c078d0 100644
  
  export default async function RootLayout({
    children,
-@@ -75,9 +113,17 @@ export default async function RootLayout({
+@@ -76,9 +114,17 @@ export default async function RootLayout({
    });
    const resources = await loadLocaleResource(locale);
    const { initialMobileLayout } = identifyRequestDevice(headerStore.get('user-agent'));
@@ -122,7 +122,7 @@ index 281deb642..ee0c078d0 100644
        <head>
          <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
        </head>
-@@ -87,24 +133,26 @@ export default async function RootLayout({
+@@ -88,26 +134,28 @@ export default async function RootLayout({
        >
          <AdaptiveProvider initialMobileLayout={initialMobileLayout}>
            <ThemeProvider>
@@ -135,7 +135,9 @@ index 281deb642..ee0c078d0 100644
 -                  `lib/workbench/shell-extensions.tsx`). */}
 -              <WorkbenchShellExtensionsProvider>
 -                <ExporterSdkProvider enabled={isExporterSdkEnabled()}>
--                  <AccessCodeGuard>{children}</AccessCodeGuard>
+-                  <NativeChatContext value={isPiNativeChildRuntimeEnabled()}>
+-                    <AccessCodeGuard>{children}</AccessCodeGuard>
+-                  </NativeChatContext>
 -                </ExporterSdkProvider>
 -              </WorkbenchShellExtensionsProvider>
 -              <Toaster position="top-center" />
@@ -154,7 +156,9 @@ index 281deb642..ee0c078d0 100644
 +                    `lib/workbench/shell-extensions.tsx`). */}
 +                <WorkbenchShellExtensionsProvider>
 +                  <ExporterSdkProvider enabled={isExporterSdkEnabled()}>
-+                    <AccessCodeGuard>{children}</AccessCodeGuard>
++                    <NativeChatContext value={isPiNativeChildRuntimeEnabled()}>
++                      <AccessCodeGuard>{children}</AccessCodeGuard>
++                    </NativeChatContext>
 +                  </ExporterSdkProvider>
 +                </WorkbenchShellExtensionsProvider>
 +                <Toaster position="top-center" />

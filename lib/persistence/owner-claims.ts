@@ -22,7 +22,7 @@
  *
  * | order | participant       | rows                                                   |
  * |------:|-------------------|--------------------------------------------------------|
- * |   100 | `document-folders`| `document_folders`, `document_stages.folder_id`        |
+ * |   100 | `document-folders`| `document_folders`, `document_stages.folder_id`, the folders' `resource_revisions` |
  * |   200 | `courses`         | `stage_meta` (and the retired `document_stages.owner_id`) |
  * |   300 | `owner-materials` | `material_folders`, `owner_material` (folder conflicts as course folders') |
  * |   400 | `agent-sessions`  | `agent_sessions`, the owner session-event projection   |
@@ -84,6 +84,7 @@ import { PgRuntimeStore } from '@openmaic/storage/runtime/pg';
 import { PgUserSkillStore } from '@openmaic/storage/skill/pg';
 
 import { APP_RUNTIME_PAYLOAD_VALIDATORS } from '@/lib/runtime/payload-validators';
+import { notifyDurableAgentEvent } from '@/lib/server/agent-runtime/event-notify-bus';
 import { rekeyOwnerAgents } from '@/lib/server/agents/store';
 import type { OwnerAssurance, OwnerPrincipal, SubjectKind } from '@/lib/server/identity/types';
 import { isStorableOwnerId } from '@/lib/server/identity/types';
@@ -94,6 +95,11 @@ import { rekeyLegacyImportBindings } from './legacy-import-bindings';
 import { isLockContention, isOwnerBusyError, lockOwnerIdentities } from './owner-merges';
 import { resolveClaimLockWaitMs } from './owner-lock-waits';
 import { ownerMaterialQuotaLockKey, reassignMaterialFolders } from './owner-materials';
+import {
+  bumpResourceRevision,
+  MATERIAL_FOLDER_RESOURCE,
+  readResourceRevisions,
+} from './resource-revisions';
 import { getServerPersistenceProvider, type ServerPersistenceProvider } from './server-provider';
 import { STAGE_META_OWNERSHIP } from './stage-meta-ownership';
 import { rekeyWorkspaceModelConfig } from './workspace-model-config';
@@ -216,13 +222,17 @@ function coreParticipants(provider: ServerPersistenceProvider): ClaimParticipant
           'SELECT stage_id FROM stage_meta WHERE owner_id = $1 ORDER BY stage_id FOR UPDATE',
           [from],
         );
-        return (
-          await reassignDocumentFolders(tx, {
-            fromOwnerId: from,
-            toOwnerId: to,
-            documentOwnership: STAGE_META_OWNERSHIP,
-          })
-        ).length;
+        const folders = await reassignDocumentFolders(tx, {
+          fromOwnerId: from,
+          toOwnerId: to,
+          documentOwnership: STAGE_META_OWNERSHIP,
+        });
+        // A folder's sequence number goes on from where it was.
+        const seqs = await readResourceRevisions(tx, from, 'folder');
+        for (const { fromFolderId, toFolderId } of folders) {
+          await bumpResourceRevision(tx, to, 'folder', toFolderId, seqs.get(fromFolderId));
+        }
+        return folders.length;
       },
     },
     {
@@ -238,6 +248,10 @@ function coreParticipants(provider: ServerPersistenceProvider): ClaimParticipant
           'UPDATE stage_meta SET owner_id = $2 WHERE owner_id = $1 RETURNING stage_id',
           [from, to],
         );
+        // Include unpublished workbench drafts as well as edits to published projects.
+        if (await tableExists(tx, 'pbl_project_drafts')) {
+          await tx.query('UPDATE pbl_project_drafts SET owner_id=$2 WHERE owner_id=$1', [from, to]);
+        }
         // Nothing reads the retired column, but leaving the old owner there
         // would count every claimed course as a disagreement at startup.
         const legacy = await tx.query<{ present: boolean } & Record<string, unknown>>(
@@ -265,7 +279,14 @@ function coreParticipants(provider: ServerPersistenceProvider): ClaimParticipant
         // Folders and materials together, folder conflicts resolved the way
         // course folders' are. Reference roots are keyed by material id and
         // do not move; the entries they name move with `assets` below.
-        return (await reassignMaterialFolders(tx, from, to)).materials;
+        const { materials, folders } = await reassignMaterialFolders(tx, from, to);
+        // A folder's sequence number goes on from where it was.
+        const seqs = await readResourceRevisions(tx, from, MATERIAL_FOLDER_RESOURCE);
+        for (const { fromFolderId, toFolderId } of folders) {
+          const above = seqs.get(fromFolderId);
+          await bumpResourceRevision(tx, to, MATERIAL_FOLDER_RESOURCE, toFolderId, above);
+        }
+        return materials;
       },
     },
     {
@@ -280,8 +301,6 @@ function coreParticipants(provider: ServerPersistenceProvider): ClaimParticipant
         // Wake both owners' session-list streams: the account's to show what
         // arrived, the anonymous one's to notice it was retired. Lossy, and
         // delivered only on commit.
-        const { notifyDurableAgentEvent } =
-          await import('@/lib/server/agent-runtime/event-notify-bus');
         await notifyDurableAgentEvent(tx, { kind: 'owner', ownerId: to });
         await notifyDurableAgentEvent(tx, { kind: 'owner', ownerId: from });
         return moved;
@@ -486,6 +505,9 @@ async function claimInTransaction(
        VALUES ($1, $2, $3, $4::jsonb)`,
       [fromOwnerId, toOwnerId, options.fromAssurance ?? null, JSON.stringify(moved)],
     );
+    // The account's notifications name what arrived; those of the claimed identity end.
+    await notifyDurableAgentEvent(tx, { kind: 'owner-resources', ownerId: toOwnerId });
+    await notifyDurableAgentEvent(tx, { kind: 'owner-resources', ownerId: fromOwnerId });
     return { status: 'claimed', moved } as const;
   }
 }
