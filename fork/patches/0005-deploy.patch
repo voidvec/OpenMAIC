@@ -1,0 +1,1937 @@
+diff --git a/.dockerignore b/.dockerignore
+index 9953cf4fd..43fea0bf7 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -1,7 +1,14 @@
+ # dependencies
++# `**/` matters: Docker matches these patterns against the full relative path,
++# so a bare `node_modules` only covers the root one. The workspace packages keep
++# their own `node_modules` (pnpm links), and copying a host's Windows junctions
++# over the image's Linux links leaves `rollup` (and everything else) pointing at
++# a path that does not exist — `pnpm run build:packages` then dies with
++# "Cannot find module '/app/packages/mathml2omml/node_modules/rollup/...'".
+ node_modules
+ **/node_modules
+ .pnpm-store
++**/.pnpm-store
+ 
+ # build output
+ .next
+@@ -40,3 +47,8 @@ docs
+ # isolated MP4 render service — built as its own image (render-service/Dockerfile),
+ # never part of the main app image.
+ render-service
++
++# Local-only workspace: agent memory, private docs, delivery fixtures and the
++# Aliyun Drive login token. None of it belongs in an image, and `COPY . .` would
++# otherwise bake it in.
++.workbuddy
+diff --git a/.env.example b/.env.example
+index 548015c0e..4211a81aa 100644
+--- a/.env.example
++++ b/.env.example
+@@ -448,6 +448,46 @@ WEB_SEARCH_CLAUDE_API_KEY=
+ # blank defaults to open.maic.chat; set to "off" to omit it.
+ # NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION=open.maic.chat
+ 
++# AIGC label on exported video/ZIP files (GB 45438-2025, mandatory since
++# 2025-09-01). NEXT_PUBLIC_AIGC_LABEL is only the deployment's DEFAULT seed for
++# the export-menu toggle ("0"/"false" turns the default off); the user's last
++# choice in localStorage wins (lib/config/aigc-label-preference.ts). The two
++# variables below identify the provider and the per-content number in the
++# hidden metadata; they do not control whether the label is shown.
++# Unset provider falls back to the deployment's brand (see the brand section
++# below), and to "OpenMAIC" when there is none; unset content id falls back to the
++# classroom id. Set it to a legal entity name when that is not the brand.
++# NEXT_PUBLIC_AIGC_LABEL=true
++# NEXT_PUBLIC_AIGC_PROVIDER=OpenMAIC
++# NEXT_PUBLIC_AIGC_CONTENT_ID=
++
++# The same identity for the MP4 render service, which writes it into the
++# container metadata (§6.1: the file must state the provider and the content
++# number without anyone reading a frame). Server-side, so it does not go through
++# the Next build: read by render-service at start-up, and it cannot see the
++# brand — set it explicitly on a white-label deployment. Unset writes no claim;
++# the content id defaults to the render job id, one number per export.
++# AIGC_PROVIDER=OpenMAIC
++# AIGC_CONTENT_ID=
++
++# --- White-label brand --------------------------------------------------------
++#
++# The product identity this deployment shows: page title, favicon, hero logo,
++# sidebar logo and accent colour. Read on the server at runtime, so changing it
++# needs a restart but no rebuild. `openmaic.yml`'s `brand:` block wins over these
++# (null-safe: unset here means the shipped OpenMAIC brand). Names longer than 64
++# characters, colours that are not #rgb/#rrggbb/#rrggbbaa, and assets that are
++# not a path under public/ are ignored. The logo is drawn on both the light and
++# the dark palette, so export it with its own background rather than dark glyphs
++# on transparency.
++# OPENMAIC_BRAND_NAME=智造学堂
++# OPENMAIC_BRAND_SHORT_NAME=智造学堂
++# OPENMAIC_BRAND_LOGO=/brand/logo-horizontal.png
++# OPENMAIC_BRAND_MARK=/brand/mark.png
++# OPENMAIC_BRAND_LOGO_HAS_WORDMARK=true
++# OPENMAIC_BRAND_THEME_COLOR="#0F6E56"
++# OPENMAIC_BRAND_THEME_COLOR_DARK="#3DD6A8"
++
+ # --- Agent Runtime (experimental) ---------------------------------------------
+ 
+ # Server-only gate for durable background agent sessions: the /api/agent
+diff --git a/.prettierignore b/.prettierignore
+index 99df28556..703326543 100644
+--- a/.prettierignore
++++ b/.prettierignore
+@@ -6,6 +6,10 @@ node_modules/
+ packages/pptxgenjs/
+ packages/mathml2omml/
+ 
++# Third-party model assets: downloaded, never authored here, so formatting them
++# would only churn the diff every time the asset is refreshed.
++deploy/tutorial-video/piper-tts/voices/
++
+ # @openmaic workspace packages: the source is formatted to the root style, but skip
+ # generated build output and the vendored legacy reference under the importer.
+ packages/@openmaic/*/dist/
+diff --git a/Dockerfile b/Dockerfile
+index 8d6125b5b..756c748e1 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -56,6 +56,8 @@ ARG NEXT_PUBLIC_COURSEWARE_REFERENCE_ENABLED
+ ARG NEXT_PUBLIC_SHOW_VOCATIONAL_TEST_UI
+ ARG NEXT_PUBLIC_ENABLE_VIDEO_EXPORT
+ ARG NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION
++ARG NEXT_PUBLIC_AIGC_PROVIDER
++ARG NEXT_PUBLIC_AIGC_CONTENT_ID
+ ARG NEXT_PUBLIC_ENABLE_PPTX_IMPORT
+ ARG NEXT_PUBLIC_WORKBENCH_ENABLED
+ # Previous name of NEXT_PUBLIC_WORKBENCH_ENABLED, still read for one release.
+@@ -67,6 +69,8 @@ ENV NEXT_PUBLIC_COURSEWARE_REFERENCE_ENABLED=$NEXT_PUBLIC_COURSEWARE_REFERENCE_E
+ ENV NEXT_PUBLIC_SHOW_VOCATIONAL_TEST_UI=$NEXT_PUBLIC_SHOW_VOCATIONAL_TEST_UI
+ ENV NEXT_PUBLIC_ENABLE_VIDEO_EXPORT=$NEXT_PUBLIC_ENABLE_VIDEO_EXPORT
+ ENV NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION=$NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION
++ENV NEXT_PUBLIC_AIGC_PROVIDER=$NEXT_PUBLIC_AIGC_PROVIDER
++ENV NEXT_PUBLIC_AIGC_CONTENT_ID=$NEXT_PUBLIC_AIGC_CONTENT_ID
+ ENV NEXT_PUBLIC_ENABLE_PPTX_IMPORT=$NEXT_PUBLIC_ENABLE_PPTX_IMPORT
+ ENV NEXT_PUBLIC_WORKBENCH_ENABLED=$NEXT_PUBLIC_WORKBENCH_ENABLED
+ ENV NEXT_PUBLIC_PRO_WORKBENCH_ENABLED=$NEXT_PUBLIC_PRO_WORKBENCH_ENABLED
+diff --git a/deploy/.gitignore b/deploy/.gitignore
+new file mode 100644
+index 000000000..5546793ea
+--- /dev/null
++++ b/deploy/.gitignore
+@@ -0,0 +1,7 @@
++# 大体积二进制不进 git，按 deploy/README.md 下载后放回原位。
++
++# piper 中文语音模型（61 MB）。edge 后端不需要它。
++tutorial-video/piper-tts/voices/*.onnx
++
++# aliyunpan CLI（17 MB），deliver-sidecar 镜像构建时需要。
++deliver-sidecar/bin/
+diff --git a/deploy/README.md b/deploy/README.md
+new file mode 100644
+index 000000000..3430285c3
+--- /dev/null
++++ b/deploy/README.md
+@@ -0,0 +1,200 @@
++# deploy — 本部署的私有运行资产
++
++这里放**跑起来必需、但不属于上游 OpenMAIC 的**东西。放在 `deploy/` 而不是 `docs/`，
++是因为仓库根 `.gitignore:77` 把整个 `/docs` 忽略了 —— 放在那儿换机器就丢，
++而它又不是文档，是构建上下文。
++
++```
++deploy/
++├── tutorial-video/
++│   ├── docker-compose.override.yml   # 3100 端口 / TTS shim / workflow·brand 挂载 / 渲染超时
++│   └── piper-tts/                    # 一个镜像、两个后端（piper :8090 · edge :8091）
++│       ├── Dockerfile
++│       ├── server.py
++│       └── voices/                   # 语音模型（*.onnx 不进 git）
++└── deliver-sidecar/                  # 导出交付包 → 阿里云盘上传 + 建分享链接
++    ├── Dockerfile
++    ├── server.mjs
++    └── bin/aliyunpan                 # Linux amd64 CLI（不进 git）
++```
++
++## 启动
++
++```bash
++docker compose --profile video-export up -d
++# → http://localhost:3100
++```
++
++> `docker-compose.override.yml` 与 `docker-compose.yml` 同在仓库根，compose **自动合并**，
++> 不需要 `-f`。别把它挪进子目录 —— 文件名一旦离开根目录的自动加载位，就得每次手写
++> `-f` 记住路径，换台机器必漏（2026-11-03 之前它散在 `docs/tutorial-video/` 和
++> `deploy/tutorial-video/` 两处，就是这么丢的）。
++>
++> 要单独起可选档（离线 TTS 兜底）：`docker compose --profile tts-fallback up -d piper-tts`。
++
++## 新机部署清单
++
++目标：一台全新机器，从 `git clone` 到「能生成课堂、有旁白、能导出 MP4、能自动配图」。
++按 §1 → §6 走。跳步的典型症状是**容器都起来了，但某块功能静默失败**。
++
++代码来源是**交付用的 fork**，不是上游。交付链路、白标、AIGC 标识、PPTX 相对链接、
++piper 可选档都在 fork 上；clone 上游得到的是没有这些功能的上游版本，后面每一步都会对不上。
++
++```bash
++git clone https://github.com/voidvec/OpenMAIC.git    # 或 git@github.com:voidvec/OpenMAIC.git
++cd OpenMAIC
++```
++
++**已经在跑的机器**：fork 的提交历史会被压缩重写（把碎提交按能力合并），所以别指望
++`git pull` 能快进。拉到新版本用：
++
++```bash
++git fetch origin && git reset --hard origin/main
++```
++
++本地改动先自己 stash 或备份 —— `reset --hard` 会丢。容器不用重建，代码变了再按 §5 重启。
++
++两份深度手册在 `.workbuddy/docs/`，**不在 git 里**（`.git/info/exclude` 忽略 `.workbuddy/`），
++换机器要单独拷：
++
++| 主题 | 文件 | 什么时候看 |
++|---|---|---|
++| 自动配图 | `2026-11-03-comfyui-setup-guide.md` | 要从零装 ComfyUI + SDXL |
++| 旁白 TTS | `2026-11-03-edge-tts-setup-guide.md` | 没声音、换音色、要真离线 |
++
++### 1. 宿主必须有的
++
++| 项 | 要求 | 依据 |
++|---|---|---|
++| Docker | Desktop（Win/Mac，**必须 WSL2 backend**）或 Engine 24+，且是 compose v2（`docker compose`） | `render-service` 的 iptables 出站封锁需要 `NET_ADMIN` |
++| 资源 | **16 GB 内存 / 8 核 / 40 GB 空闲盘** | `render-service` 单容器 `mem_limit: 8g` + `shm_size: 2gb`；五个镜像合计 ≈ 4.8 GB（app 990 MB、render 2.21 GB、postgres 642 MB、tts-shim 619 MB、sidecar 365 MB），首次构建中间层另需 10 GB+ |
++| 出网（构建期） | npm registry / PyPI / Alpine / `m.daocloud.io` / HuggingFace | 国内用 `ALPINE_MIRROR`、`NPM_REGISTRY`、`PIP_INDEX_URL` 三个构建参数加速 |
++| 出网（运行期） | LLM 端点、`speech.platform.bing.com:443`、搜索 API | 缺哪个就哪块功能失败 |
++| 浏览器 | Chrome / Edge | 导出 PPTX/HTML 由前端完成 |
++
++三条自检，全绿再往下：
++
++```bash
++docker --version && docker compose version
++# 404/401/403/200 都算通，超时或 000 才是网络问题
++curl -sI -m 10 https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list \
++  -o /dev/null -w "%{http_code}\n"
++# 无输出 = 端口干净（PowerShell: Get-NetTCPConnection -State Listen |
++#   Where-Object LocalPort -in 3100,8090,8091,8099,8188）
++lsof -iTCP -sTCP:LISTEN -P -n | grep -E ':(3100|8090|8091|8099|8188)\b'
++```
++
++### 2. 必须补的文件（不进 git）
++
++`git clone` 只拿到代码。下面 4 项缺一样，就缺一块功能：
++
++| 路径 | 怎么来 | 缺了会怎样 |
++|---|---|---|
++| `openmaic.yml` | 拷旧机，或从 `openmaic.example.yml` 改 | provider 全没；更糟的是 override 的挂载源不存在时 Docker 会建**同名目录**，容器内 `EISDIR` 启动失败 |
++| `.env` | 拷旧机后按新机账号改 | `openmaic.yml` 的 `${VAR}` 取不到值 ⇒ **启动直接失败**（该语法无默认值） |
++| `deploy/tutorial-video/piper-tts/voices/zh_CN-huayan-medium.onnx` | 见下节「两个不进 git 的大文件」 | 只影响 piper 容器，构建不中断，edge 后端不受影响 |
++| `deploy/deliver-sidecar/bin/aliyunpan` | 同上 | `--profile video-export` 下 sidecar **构建直接失败** |
++
++### 3. 按功能选装
++
++| 功能 | 宿主要装什么 | 说明 |
++|---|---|---|
++| 生成课堂（必有） | 不用装 | 只要一个 OpenAI 兼容端点 + key（`CUSTOM_LLM_*`）；本地 ollama/vLLM 也行 |
++| 课堂旁白 | 不用装 | TTS 在容器内（`openmaic-tts-shim`）。**edge 后端不下载模型**，只要求能连微软端点（国内实测 10/10 直连可通） |
++| 真·离线旁白 | 61 MB onnx | 见下节；要手动把 `slots.tts` 切到 piper 才生效，手册 §5.4 |
++| 自动配图 | ComfyUI + SDXL | 手册 §2–§6：ComfyUI Desktop + RealVisXL V5.0 + Lightning LoRA，约 13 GB 盘，**NVIDIA 6 GB 显存起**（8 GB 舒适）。没显卡就别配 `slots.image` |
++| 交付包上云 | 阿里云盘登录态 | 宿主 `aliyunpan login` 扫码一次，`aliyunpan_config.json` 放进 `.workbuddy/deliver/aliyunpan-config/`；分享用 `-mode 1`（私密码），**上传目标必须是资源库** |
++| 交付完成通知 | 飞书机器人 | `FEISHU_WEBHOOK_URL` + `FEISHU_WEBHOOK_SECRET`，不配不推 |
++
++### 4. 必改的 5 处
++
++| 位置 | 默认值 | 新机怎么处理 |
++|---|---|---|
++| override → `EDGE_TTS_PROXY` | `http://host.docker.internal:7897` | 本机 Clash 的遗留端口。新机没跑 7897 就**删掉或改成实际端口**；直连可用，但留着这条死代理会卡 `--list-voices`（手册 §8.1） |
++| override → `ports` | `3100` | 上游默认 `3000:3000`，本机被 new-api 占了才改。新机 3000 空闲可整段删 |
++| `.env` → `ALLOW_LOCAL_NETWORKS` | 空 | **必须 `true`**，否则容器访问宿主 ComfyUI 报 403 `Unsafe network target`，极易误判成 ComfyUI 没起 |
++| `.env` → `CUSTOM_LLM_*` / `DELIVER_SIDECAR_TOKEN` / `AIGC_CONTENT_ID` | — | 按新机账号重填；`AIGC_CONTENT_ID` 是 GB 45438-2025 标识位，一机一号 |
++| Linux 宿主 | Desktop 自带 `host.docker.internal` | 给 `openmaic` 加 `extra_hosts: ["host.docker.internal:host-gateway"]`，否则代理与 ComfyUI 都连不上 |
++
++`openmaic.yml` 里其余项（`preset`、`models`、workflow 文件名、`slots`）**一律不用动**。
++
++### 5. 启动
++
++```bash
++# 首次先 build：失败信息比 up 清楚
++docker compose \
++  --profile video-export build
++docker compose \
++  --profile video-export up -d
++```
++
++本机实测：全量首次构建 **17.5 分钟**（依赖层全失效时），只改 Next 源码再构建约 **2.5 分钟**。
++`--profile video-export` 只决定要不要 `render-service`；不带它就没有 MP4 导出，会降级成下载 ZIP。
++
++### 6. 验收（一层不过别往下走）
++
++| # | 检查 | 期望 |
++|---|---|---|
++| 1 | `curl -o /dev/null -w "%{http_code}" localhost:3100/` | `200` |
++| 2 | `curl localhost:3100/api/health` | `status: ok`；`videoGeneration: false` 属正常（指没配视频**生成** provider，不影响 MP4 渲染） |
++| 3 | 容器内三个配套服务 | `render-service:9000/health` ok + accepting、`deliver-sidecar:8099/health` 200、`edge-tts:8091/health` 200 |
++| 4 | `docker exec openmaic-openmaic-1 wc -c /app/openmaic.yml` | 与宿主字节数一致（`/openmaic.yml` 被 `.dockerignore` 排除，只能靠挂载） |
++| 5 | 设置页「测试连接」（配图） | 通过；失败先查 `ALLOW_LOCAL_NETWORKS` |
++| 6 | 生成一节课 → 导出 MP4 | 有成片、有解说音轨、有 AIGC 标识 |
++| 7 | `docker logs openmaic-openmaic-1 2>&1 \| grep -c "\[ERROR\]"` | `0` |
++
++### 7. 明确**不用**在宿主装
++
++Node / pnpm、Chrome / Chromium / Playwright、FFmpeg、PostgreSQL、Python、中文字体 —— 全在镜像里：
++`render-service` 自带 `chromium-headless-shell` + `ffmpeg` + `fonts-noto-cjk`，`postgres:16` 由
++compose 提供，TTS shim 是 `python:3.13-slim`。宿主再装一份只会版本打架。
++
++### 8. 已知缺口（部署前要跟客户说明）
++
++- **piper 不会自动兜底，而且默认不启动**：它是 `profiles: [tts-fallback]` 可选档，常规
++  `up -d` 不会拉起它。即便手工起了也不会被调用 —— `scene-tts` 的 failover 候选只来自 legacy
++  provider 列表，`openmaic.yml` 里声明的 `piper` 进不了候选；主链路 `/api/generate/tts` 更是
++  只认 `slots.tts` 一个 provider。要真用它，得改 `slots.tts` 再重启。
++- **TTS 是单点**：`slots.tts` 指向 edge-tts 时，edge 不可用 = 整个课堂没有旁白，不会有人接手。
++  它是非官方端点（微软 consumer 接口），随时可能改。真要容灾就配一个云 TTS provider 写进
++  `slots.tts`，别指望 piper —— 它的中文 G2P 会把 `BM25` 念成「LM25」，那种旁白交不出去。
++- **交付包超过 400 MB** 会切 ZIP 变体，而 `assembleDeliveryBundle` 只收 `.pptx` / `.html`，
++  页面会静默丢。大媒体课件要在这条线之前先验。
++
++## 两个不进 git 的大文件
++
++仓库只存代码，二进制按需下载后放回原位。
++
++**1. `tutorial-video/piper-tts/voices/zh_CN-huayan-medium.onnx`（61 MB）**
++
++piper 后端的离线中文女声模型。**只有 `--backend piper` 用得到**；服务端默认走 edge，
++edge 后端完全不加载它。
++
++```bash
++cd deploy/tutorial-video/piper-tts/voices
++curl -LO https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/huayan/medium/zh_CN-huayan-medium.onnx
++```
++
++同目录的 `zh_CN-huayan-medium.onnx.json`（4.8 KB）**已进 git**，不用下。
++
++**2. `deliver-sidecar/bin/aliyunpan`（17 MB，Linux amd64）**
++
++阿里云盘 CLI，Dockerfile 直接 COPY 进镜像（构建时不联网，规避国内直连 GitHub 失败）。
++从 [tickstep/aliyunpan releases](https://github.com/tickstep/aliyunpan/releases) 取
++`aliyunpan-linux-amd64`，重命名为 `bin/aliyunpan` 即可。
++
++不做「导出交付包 + 上云」这条线的话，这两个文件都可以不准备 —— 但 `deploy/tutorial-video/`
++里的 TTS 服务是课堂旁白必需的，而它与 piper 共用一个镜像，所以 **onnx 缺失不会中断构建**
++（Dockerfile 只打 WARN），只是 piper 容器起不来。
++
++## 与 `.workbuddy/` 的分工
++
++| 位置 | 内容 | 进 git |
++|---|---|---|
++| `docker-compose.override.yml`（仓库根） | 端口、挂载、TTS / 渲染 / 交付的本地接线 | ✅ |
++| `deploy/`（本目录） | 跑起来必需、且换机器要能复现的资产：TTS shim 源码、交付 sidecar | ✅ |
++| `.workbuddy/runbooks/tutorial-video/` | 内部台账（`runbook.md` / `deploy-changes.md`）、脚本（`tools/`）、诊断探针（`tools/probes/`）、输入样本 | ❌ |
++| `.workbuddy/xianyu-kejian/` | 卖课件那条线：文案、清单图、样例、QA | ❌ |
++| `.workbuddy/docs/` | 技术分析、选型调研、实施复盘 | ❌ |
++
++判断规则一句话：**「怎么装、怎么跑」→ `deploy/`（进 git）；「为什么这么做、这单怎么交」→ `.workbuddy/`。**
+diff --git a/deploy/tutorial-video/piper-tts/Dockerfile b/deploy/tutorial-video/piper-tts/Dockerfile
+new file mode 100644
+index 000000000..7fba6117a
+--- /dev/null
++++ b/deploy/tutorial-video/piper-tts/Dockerfile
+@@ -0,0 +1,53 @@
++# Local Chinese TTS shim for OpenMAIC — one image, two interchangeable backends,
++# both behind the OpenAI POST /v1/audio/speech contract so that no application
++# source change is required:
++#
++#   --backend piper  :8090   fully offline, 22.05 kHz WAV (fallback)
++#   --backend edge   :8091   edge-tts, 24 kHz MP3, needs outbound network
++#                            (server-side default for classroom generation)
++#
++# Which backend a container serves is decided by its compose `command`, not by
++# this image — see deploy/tutorial-video/docker-compose.override.yml.
++#
++# Build context = deploy/tutorial-video/piper-tts  (kept small on purpose; the
++# narration cache and other probe output stay under docs/tutorial-video/).
++#
++# The voice model (voices/zh_CN-huayan-medium.onnx, 61 MB) is NOT committed —
++# see deploy/README.md for the download URL. Only the piper backend needs it;
++# an edge-only deployment can leave the file out.
++FROM python:3.13-slim
++
++# pip index override for hosts where pypi.org is slow; defaults to upstream.
++ARG PIP_INDEX_URL=https://pypi.org/simple
++
++# piper-tts bundles its own espeak-ng data plus the Chinese front end, so no
++# extra system packages are needed; edge-tts is pure Python (websocket client).
++#
++# edge-tts is pinned: 7.2.x is rejected by speech.platform.bing.com with a 403
++# on the websocket handshake (the `Sec-MS-GEC-Version` it reports is no longer
++# accepted), which surfaced as "edge synthesis failed after 3 attempts: 403".
++# 7.3.1 is verified working; do not float this range without re-running a
++# synthesis probe.
++RUN pip install --no-cache-dir -i "$PIP_INDEX_URL" piper-tts "edge-tts==7.3.1"
++
++WORKDIR /app
++COPY server.py /app/server.py
++COPY voices/ /app/voices/
++
++# Non-fatal by design: the same image serves both backends, and the edge backend
++# (the server-side default) never touches the piper model. A missing voice file
++# only breaks the piper container's healthcheck, so warn loudly here instead of
++# blocking an edge-only deployment.
++RUN if [ -s /app/voices/zh_CN-huayan-medium.onnx ]; then \
++      echo "piper voice: present"; \
++    else \
++      echo "WARN: voices/zh_CN-huayan-medium.onnx is missing (61 MB, not in git)."; \
++      echo "      The --backend piper container will fail; edge-tts is unaffected."; \
++      echo "      Download URL: see deploy/README.md"; \
++    fi
++
++# 8090 = piper, 8091 = edge. The voice file default is baked into server.py
++# (--model /app/voices/zh_CN-huayan-medium.onnx); the edge backend never loads it.
++EXPOSE 8090 8091
++
++ENTRYPOINT ["python", "-u", "/app/server.py"]
+diff --git a/deploy/tutorial-video/piper-tts/server.py b/deploy/tutorial-video/piper-tts/server.py
+new file mode 100644
+index 000000000..6623a5a2d
+--- /dev/null
++++ b/deploy/tutorial-video/piper-tts/server.py
+@@ -0,0 +1,400 @@
++#!/usr/bin/env python3
++"""OpenAI-compatible TTS HTTP server with two interchangeable backends.
++
++Backends
++--------
++``piper``  Fully offline Chinese TTS (``zh_CN-huayan-medium``, 22.05 kHz WAV).
++           Piper ships its own Chinese front end (``piper.phonemize_chinese``),
++           so Mandarin reads correctly with no network access at all.
++``edge``   Microsoft Edge's consumer read-aloud endpoint via the ``edge-tts``
++           package (MP3, 24 kHz). Requires outbound network; markedly better on
++           mixed Chinese/English narration (ASR-verified).
++
++Both are exposed behind the exact HTTP contract OpenMAIC already speaks for its
++built-in local TTS slot::
++
++    POST /v1/audio/speech   {"model","input","voice","speed","response_format"}
++    GET  /v1/models
++    GET  /health
++
++OpenMAIC reaches this through ``TTS_LEMONADE_BASE_URL`` (see
++``lib/server/provider-config.ts`` resolveTTSBaseUrl + ``lib/audio/tts-providers.ts``
++generateLemonadeTTS), so no application source change is required.
++
++Why two backends exist
++----------------------
++Lemonade's Kokoro backend phonemizes Chinese with espeak-ng's ``cmn`` front end,
++but the ``z*`` Kokoro voices were trained on the misaki-zh phoneme set. The two
++do not match, so Chinese came out as "sounds like Mandarin, but every syllable
++is the wrong word" (verified by ASR). That mismatch lives inside Lemonade's
++``koko`` binary and cannot be fixed by configuration. Piper replaced it as the
++offline path; edge-tts then won on mixed CN/EN quality and became the
++server-side default, leaving Piper as the offline fallback.
++
++Deployment shape
++----------------
++One image, two services (see ``docker-compose.override.yml`` at the repository
++root, merged automatically)::
++
++    piper-tts   :8090   --backend piper   (offline, opt-in profile tts-fallback)
++    edge-tts    :8091   --backend edge    (server-side default)
++
++Only the edge service starts with a plain ``up``. Piper sits behind the
++``tts-fallback`` compose profile because nothing ever called it automatically:
++both generation paths resolve a single provider for the TTS slot and have no
++failover, so it only ever answered its own health check. It is also a poor
++stand-in for narration in delivery — its Chinese G2P misreads technical terms
++(``BM25`` comes out as "LM25") — so an edge outage needs a cloud TTS provider,
++not this backend.
++
++The requested ``voice`` is honoured by the edge backend, which has hundreds of
++neural voices upstream and picks per request, so one container can serve any
++``zh-CN-*-Neural`` id (this is what lets a customer choose a voice per order).
++The piper backend serves its single bundled ``.onnx`` voice and therefore
++ignores the field — the log says so when it happens.
++"""
++
++from __future__ import annotations
++
++import argparse
++import asyncio
++import io
++import json
++import logging
++import re
++import threading
++import time
++import wave
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++from typing import Any
++
++LOG = logging.getLogger("tts-shim")
++
++# -- backend selection (set in main()) -------------------------------------
++BACKEND = "piper"
++VOICE_NAME = ""
++VOICE: Any = None  # PiperVoice when BACKEND == "piper", else unused
++
++EDGE_VOICE = "zh-CN-XiaoxiaoNeural"
++# Shape of an Azure/edge neural voice id, e.g. `zh-CN-YunxiNeural`. Requests are
++# checked against this before the value reaches the upstream service, so the
++# shim never forwards arbitrary caller-supplied strings.
++EDGE_VOICE_RE = re.compile(r"^[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]{2,8})?-[A-Za-z]{2,20}Neural$")
++EDGE_TIMEOUT_S = 90.0
++EDGE_RETRIES = 3
++
++# Synthesis is CPU bound (piper) or rate limited upstream (edge): serialise so
++# concurrent requests cannot thrash the CPU or trip Microsoft's throttling.
++VOICE_LOCK = threading.Lock()
++_last_reported_voice: str | None = None
++
++MAX_INPUT_CHARS = 4000
++
++CONTENT_TYPES = {"piper": "audio/wav", "edge": "audio/mpeg"}
++
++
++# -- piper backend ----------------------------------------------------------
++def synth_piper_wav(text: str, speed: float) -> bytes:
++    """Synthesize ``text`` and return complete RIFF/WAVE bytes (16-bit PCM)."""
++    from piper import SynthesisConfig  # lazy: the edge container never loads piper
++
++    # OpenAI encodes pace as ``speed``; Piper uses ``length_scale`` (inverse).
++    safe_speed = max(0.25, min(4.0, speed or 1.0))
++    syn = SynthesisConfig(length_scale=1.0 / safe_speed)
++
++    buf = io.BytesIO()
++    with VOICE_LOCK:
++        with wave.open(buf, "wb") as wav_file:
++            params_set = False
++            for chunk in VOICE.synthesize(text, syn):
++                if not params_set:
++                    wav_file.setframerate(chunk.sample_rate)
++                    wav_file.setsampwidth(chunk.sample_width)
++                    wav_file.setnchannels(chunk.sample_channels)
++                    params_set = True
++                wav_file.writeframes(chunk.audio_int16_bytes)
++    return buf.getvalue()
++
++
++# -- edge backend -----------------------------------------------------------
++def to_edge_rate(speed: float) -> str:
++    """OpenAI's multiplier -> edge-tts' signed percentage (1.25 -> '+25%')."""
++    safe_speed = max(0.25, min(4.0, speed or 1.0))
++    return f"{int(round((safe_speed - 1.0) * 100)):+d}%"
++
++
++async def _edge_synth_once(text: str, speed: float, voice: str | None = None) -> bytes:
++    import edge_tts  # lazy import
++
++    buf = bytearray()
++    communicate = edge_tts.Communicate(text, voice or EDGE_VOICE, rate=to_edge_rate(speed))
++    async for chunk in communicate.stream():
++        if chunk["type"] == "audio":
++            buf += chunk["data"]
++    if not buf:
++        raise RuntimeError("edge-tts returned an empty audio stream")
++    return bytes(buf)
++
++
++def synth_edge_mp3(text: str, speed: float, voice: str | None = None) -> bytes:
++    """Synthesize ``text`` and return a complete MP3 file (24 kHz mono).
++
++    ``voice`` overrides the container's default for this one request; the
++    caller has already validated it against :data:`EDGE_VOICE_RE`.
++
++    The bytes are already a finished file, so no transcoding is needed:
++    OpenMAIC derives the on-disk extension from the response Content-Type
++    (``lib/audio/tts-providers.ts`` -> ``result.format``), and
++    ``lib/video-export/archive-media.ts`` natively accepts ``audio/mpeg``.
++    """
++    last_exc: BaseException | None = None
++    with VOICE_LOCK:
++        for attempt in range(1, EDGE_RETRIES + 1):
++            started = time.monotonic()
++            try:
++                data = asyncio.run(
++                    asyncio.wait_for(_edge_synth_once(text, speed, voice), EDGE_TIMEOUT_S)
++                )
++                LOG.info(
++                    "edge synth ok: %d chars -> %d bytes in %.2fs (attempt %d)",
++                    len(text), len(data), time.monotonic() - started, attempt,
++                )
++                return data
++            except Exception as exc:  # noqa: BLE001 - retried, then reported upstream
++                last_exc = exc
++                LOG.warning(
++                    "edge synth attempt %d/%d failed after %.2fs: %s: %s",
++                    attempt, EDGE_RETRIES, time.monotonic() - started,
++                    type(exc).__name__, exc,
++                )
++                if attempt < EDGE_RETRIES:
++                    time.sleep(1.5 * attempt)
++    raise RuntimeError(f"edge-tts failed after {EDGE_RETRIES} attempts: {last_exc}")
++
++
++def synth(text: str, speed: float, voice: str | None = None) -> bytes:
++    """Dispatch to the configured backend. Raises on failure (never silently
++    falls back to the other backend -- that would make narration language and
++    timbre unpredictable).
++
++    ``voice`` only reaches the edge backend; piper has a single bundled voice.
++    """
++    if BACKEND == "edge":
++        return synth_edge_mp3(text, speed, voice)
++    return synth_piper_wav(text, speed)
++
++
++# -- HTTP layer -------------------------------------------------------------
++class Handler(BaseHTTPRequestHandler):
++    protocol_version = "HTTP/1.1"
++    server_version = "tts-shim/2.0"
++
++    def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
++        LOG.info("%s - %s", self.address_string(), fmt % args)
++
++    # -- helpers ----------------------------------------------------------
++    def _send_bytes(self, code: int, body: bytes, content_type: str) -> None:
++        self.send_response(code)
++        # Content-Type is load-bearing: validateTTSAudioResponse
++        # (lib/audio/tts-providers.ts) trusts any `audio/*` header outright and
++        # only byte-sniffs otherwise, which misfires on valid audio.
++        self.send_header("Content-Type", content_type)
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def _send_json(self, code: int, obj: object) -> None:
++        self._send_bytes(
++            code,
++            json.dumps(obj, ensure_ascii=False).encode("utf-8"),
++            "application/json; charset=utf-8",
++        )
++
++    def _error(self, code: int, message: str, err_type: str = "invalid_request_error") -> None:
++        self._send_json(code, {"error": {"message": message, "type": err_type}})
++
++    @staticmethod
++    def _norm_path(raw: str) -> str:
++        path = raw.split("?", 1)[0]
++        if len(path) > 1 and path.endswith("/"):
++            path = path.rstrip("/")
++        return path
++
++    # -- routes -----------------------------------------------------------
++    def do_GET(self) -> None:  # noqa: N802
++        path = self._norm_path(self.path)
++
++        if path in ("/health", "/api/v1/health"):
++            self._send_json(
++                200, {"status": "ok", "backend": BACKEND, "voice": VOICE_NAME}
++            )
++        elif path in ("/v1/models", "/models"):
++            # OpenMAIC's "fetch models" button on a custom provider hits this.
++            self._send_json(
++                200,
++                {
++                    "object": "list",
++                    "data": [
++                        {"id": VOICE_NAME, "object": "model", "owned_by": BACKEND},
++                        {"id": f"tts-shim-{BACKEND}", "object": "model", "owned_by": BACKEND},
++                    ],
++                },
++            )
++        elif path == "/":
++            self._send_json(
++                200,
++                {
++                    "service": "tts-shim",
++                    "backend": BACKEND,
++                    "voice": VOICE_NAME,
++                    "endpoints": ["/v1/audio/speech", "/v1/models", "/health"],
++                },
++            )
++        else:
++            self._error(404, f"no such endpoint: {path}", "not_found_error")
++
++    def do_POST(self) -> None:  # noqa: N802
++        global _last_reported_voice
++
++        path = self._norm_path(self.path)
++        if path not in ("/v1/audio/speech", "/audio/speech"):
++            self._error(404, f"no such endpoint: {path}", "not_found_error")
++            return
++
++        try:
++            length = int(self.headers.get("Content-Length") or 0)
++            raw = self.rfile.read(length) if length else b""
++            payload = json.loads(raw or b"{}")
++            if not isinstance(payload, dict):
++                raise ValueError("body must be a JSON object")
++        except (ValueError, json.JSONDecodeError) as exc:
++            self._error(400, f"invalid JSON body: {exc}")
++            return
++
++        text = str(payload.get("input") or payload.get("text") or "").strip()
++        if not text:
++            self._error(400, "'input' is required and must be non-empty")
++            return
++        if len(text) > MAX_INPUT_CHARS:
++            self._error(400, f"'input' exceeds {MAX_INPUT_CHARS} characters")
++            return
++
++        requested_voice = str(payload.get("voice") or VOICE_NAME)
++        override_voice: str | None = None
++        if BACKEND == "edge" and requested_voice and requested_voice != EDGE_VOICE:
++            if EDGE_VOICE_RE.match(requested_voice):
++                override_voice = requested_voice
++            elif requested_voice != _last_reported_voice:
++                # Another provider's voice id (Kokoro's `af_heart`, a catalog
++                # pin, ...): keep serving the configured voice instead of
++                # failing the request, but say so once per distinct value.
++                _last_reported_voice = requested_voice
++                LOG.info(
++                    "voice %r is not an edge neural id; serving %r",
++                    requested_voice, EDGE_VOICE,
++                )
++        elif requested_voice != VOICE_NAME and requested_voice != _last_reported_voice:
++            _last_reported_voice = requested_voice
++            LOG.info(
++                "voice %r requested but this %s backend always serves %r",
++                requested_voice, BACKEND, VOICE_NAME,
++            )
++
++        try:
++            speed = float(payload.get("speed") or 1.0)
++        except (TypeError, ValueError):
++            speed = 1.0
++
++        try:
++            audio = synth(text, speed, override_voice)
++        except Exception as exc:  # noqa: BLE001 - report upstream instead of dying
++            LOG.exception("%s synthesis failed (%d chars)", BACKEND, len(text))
++            self._error(500, f"{BACKEND} synthesis failed: {exc}", "server_error")
++            return
++
++        LOG.info(
++            "synthesized %d chars -> %d bytes (backend=%s voice=%s speed=%.2f)",
++            len(text), len(audio), BACKEND, requested_voice, speed,
++        )
++        self._send_bytes(200, audio, CONTENT_TYPES[BACKEND])
++
++
++def main() -> None:
++    global BACKEND, VOICE, VOICE_NAME, EDGE_VOICE, EDGE_TIMEOUT_S, EDGE_RETRIES
++
++    parser = argparse.ArgumentParser(description="OpenAI-compatible TTS shim (piper | edge)")
++    parser.add_argument(
++        "--backend", choices=("piper", "edge"), default="piper",
++        help="Synthesis backend. 'piper' is offline; 'edge' needs outbound network.",
++    )
++    parser.add_argument(
++        "--model", default="/app/voices/zh_CN-huayan-medium.onnx",
++        help="Path to the Piper .onnx voice file (piper backend only)",
++    )
++    parser.add_argument("--voice-name", default=None, help="Override the advertised voice id")
++    parser.add_argument(
++        "--edge-voice", default=EDGE_VOICE,
++        help="edge-tts voice used for every request (edge backend only)",
++    )
++    parser.add_argument(
++        "--edge-timeout", type=float, default=EDGE_TIMEOUT_S,
++        help="Per-attempt timeout in seconds (edge backend only)",
++    )
++    parser.add_argument(
++        "--edge-retries", type=int, default=EDGE_RETRIES,
++        help="Attempts per request before failing (edge backend only)",
++    )
++    parser.add_argument("--host", default="0.0.0.0")
++    parser.add_argument("--port", type=int, default=8090)
++    args = parser.parse_args()
++
++    logging.basicConfig(
++        level=logging.INFO,
++        format="%(asctime)s %(levelname)s %(message)s",
++    )
++
++    BACKEND = args.backend
++    EDGE_TIMEOUT_S = args.edge_timeout
++    EDGE_RETRIES = args.edge_retries
++
++    if BACKEND == "piper":
++        from piper import PiperVoice
++
++        model_path = Path(args.model)
++        if not model_path.exists():
++            raise SystemExit(f"voice model not found: {model_path}")
++
++        VOICE = PiperVoice.load(model_path)
++        VOICE_NAME = args.voice_name or model_path.name[: -len(".onnx")]
++        LOG.info(
++            "backend=piper loaded voice %s (%d Hz, %d speaker(s), espeak=%s)",
++            VOICE_NAME,
++            VOICE.config.sample_rate,
++            VOICE.config.num_speakers,
++            getattr(VOICE.config, "espeak_voice", "?"),
++        )
++    else:
++        import edge_tts  # noqa: F401 - fail fast if the dependency is missing
++
++        VOICE_NAME = args.edge_voice
++        EDGE_VOICE = args.edge_voice
++        LOG.info(
++            "backend=edge voice %s (timeout %.0fs, retries %d, needs outbound network)",
++            VOICE_NAME, EDGE_TIMEOUT_S, EDGE_RETRIES,
++        )
++
++    LOG.info("content-type for this backend: %s", CONTENT_TYPES[BACKEND])
++
++    server = ThreadingHTTPServer((args.host, args.port), Handler)
++    LOG.info("listening on http://%s:%d", args.host, args.port)
++    try:
++        server.serve_forever()
++    except KeyboardInterrupt:
++        LOG.info("shutting down")
++    finally:
++        server.server_close()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/deploy/tutorial-video/piper-tts/voices/.gitkeep b/deploy/tutorial-video/piper-tts/voices/.gitkeep
+new file mode 100644
+index 000000000..e69de29bb
+diff --git a/deploy/tutorial-video/piper-tts/voices/zh_CN-huayan-medium.onnx.json b/deploy/tutorial-video/piper-tts/voices/zh_CN-huayan-medium.onnx.json
+new file mode 100644
+index 000000000..f0e6e6ed1
+--- /dev/null
++++ b/deploy/tutorial-video/piper-tts/voices/zh_CN-huayan-medium.onnx.json
+@@ -0,0 +1,487 @@
++{
++  "audio": {
++    "sample_rate": 22050,
++    "quality": "medium"
++  },
++  "espeak": {
++    "voice": "cmn"
++  },
++  "inference": {
++    "noise_scale": 0.667,
++    "length_scale": 1,
++    "noise_w": 0.8
++  },
++  "phoneme_type": "espeak",
++  "phoneme_map": {},
++  "phoneme_id_map": {
++    "_": [
++      0
++    ],
++    "^": [
++      1
++    ],
++    "$": [
++      2
++    ],
++    " ": [
++      3
++    ],
++    "!": [
++      4
++    ],
++    "'": [
++      5
++    ],
++    "(": [
++      6
++    ],
++    ")": [
++      7
++    ],
++    ",": [
++      8
++    ],
++    "-": [
++      9
++    ],
++    ".": [
++      10
++    ],
++    ":": [
++      11
++    ],
++    ";": [
++      12
++    ],
++    "?": [
++      13
++    ],
++    "a": [
++      14
++    ],
++    "b": [
++      15
++    ],
++    "c": [
++      16
++    ],
++    "d": [
++      17
++    ],
++    "e": [
++      18
++    ],
++    "f": [
++      19
++    ],
++    "h": [
++      20
++    ],
++    "i": [
++      21
++    ],
++    "j": [
++      22
++    ],
++    "k": [
++      23
++    ],
++    "l": [
++      24
++    ],
++    "m": [
++      25
++    ],
++    "n": [
++      26
++    ],
++    "o": [
++      27
++    ],
++    "p": [
++      28
++    ],
++    "q": [
++      29
++    ],
++    "r": [
++      30
++    ],
++    "s": [
++      31
++    ],
++    "t": [
++      32
++    ],
++    "u": [
++      33
++    ],
++    "v": [
++      34
++    ],
++    "w": [
++      35
++    ],
++    "x": [
++      36
++    ],
++    "y": [
++      37
++    ],
++    "z": [
++      38
++    ],
++    "æ": [
++      39
++    ],
++    "ç": [
++      40
++    ],
++    "ð": [
++      41
++    ],
++    "ø": [
++      42
++    ],
++    "ħ": [
++      43
++    ],
++    "ŋ": [
++      44
++    ],
++    "œ": [
++      45
++    ],
++    "ǀ": [
++      46
++    ],
++    "ǁ": [
++      47
++    ],
++    "ǂ": [
++      48
++    ],
++    "ǃ": [
++      49
++    ],
++    "ɐ": [
++      50
++    ],
++    "ɑ": [
++      51
++    ],
++    "ɒ": [
++      52
++    ],
++    "ɓ": [
++      53
++    ],
++    "ɔ": [
++      54
++    ],
++    "ɕ": [
++      55
++    ],
++    "ɖ": [
++      56
++    ],
++    "ɗ": [
++      57
++    ],
++    "ɘ": [
++      58
++    ],
++    "ə": [
++      59
++    ],
++    "ɚ": [
++      60
++    ],
++    "ɛ": [
++      61
++    ],
++    "ɜ": [
++      62
++    ],
++    "ɞ": [
++      63
++    ],
++    "ɟ": [
++      64
++    ],
++    "ɠ": [
++      65
++    ],
++    "ɡ": [
++      66
++    ],
++    "ɢ": [
++      67
++    ],
++    "ɣ": [
++      68
++    ],
++    "ɤ": [
++      69
++    ],
++    "ɥ": [
++      70
++    ],
++    "ɦ": [
++      71
++    ],
++    "ɧ": [
++      72
++    ],
++    "ɨ": [
++      73
++    ],
++    "ɪ": [
++      74
++    ],
++    "ɫ": [
++      75
++    ],
++    "ɬ": [
++      76
++    ],
++    "ɭ": [
++      77
++    ],
++    "ɮ": [
++      78
++    ],
++    "ɯ": [
++      79
++    ],
++    "ɰ": [
++      80
++    ],
++    "ɱ": [
++      81
++    ],
++    "ɲ": [
++      82
++    ],
++    "ɳ": [
++      83
++    ],
++    "ɴ": [
++      84
++    ],
++    "ɵ": [
++      85
++    ],
++    "ɶ": [
++      86
++    ],
++    "ɸ": [
++      87
++    ],
++    "ɹ": [
++      88
++    ],
++    "ɺ": [
++      89
++    ],
++    "ɻ": [
++      90
++    ],
++    "ɽ": [
++      91
++    ],
++    "ɾ": [
++      92
++    ],
++    "ʀ": [
++      93
++    ],
++    "ʁ": [
++      94
++    ],
++    "ʂ": [
++      95
++    ],
++    "ʃ": [
++      96
++    ],
++    "ʄ": [
++      97
++    ],
++    "ʈ": [
++      98
++    ],
++    "ʉ": [
++      99
++    ],
++    "ʊ": [
++      100
++    ],
++    "ʋ": [
++      101
++    ],
++    "ʌ": [
++      102
++    ],
++    "ʍ": [
++      103
++    ],
++    "ʎ": [
++      104
++    ],
++    "ʏ": [
++      105
++    ],
++    "ʐ": [
++      106
++    ],
++    "ʑ": [
++      107
++    ],
++    "ʒ": [
++      108
++    ],
++    "ʔ": [
++      109
++    ],
++    "ʕ": [
++      110
++    ],
++    "ʘ": [
++      111
++    ],
++    "ʙ": [
++      112
++    ],
++    "ʛ": [
++      113
++    ],
++    "ʜ": [
++      114
++    ],
++    "ʝ": [
++      115
++    ],
++    "ʟ": [
++      116
++    ],
++    "ʡ": [
++      117
++    ],
++    "ʢ": [
++      118
++    ],
++    "ʲ": [
++      119
++    ],
++    "ˈ": [
++      120
++    ],
++    "ˌ": [
++      121
++    ],
++    "ː": [
++      122
++    ],
++    "ˑ": [
++      123
++    ],
++    "˞": [
++      124
++    ],
++    "β": [
++      125
++    ],
++    "θ": [
++      126
++    ],
++    "χ": [
++      127
++    ],
++    "ᵻ": [
++      128
++    ],
++    "ⱱ": [
++      129
++    ],
++    "0": [
++      130
++    ],
++    "1": [
++      131
++    ],
++    "2": [
++      132
++    ],
++    "3": [
++      133
++    ],
++    "4": [
++      134
++    ],
++    "5": [
++      135
++    ],
++    "6": [
++      136
++    ],
++    "7": [
++      137
++    ],
++    "8": [
++      138
++    ],
++    "9": [
++      139
++    ],
++    "̧": [
++      140
++    ],
++    "̃": [
++      141
++    ],
++    "̪": [
++      142
++    ],
++    "̯": [
++      143
++    ],
++    "̩": [
++      144
++    ],
++    "ʰ": [
++      145
++    ],
++    "ˤ": [
++      146
++    ],
++    "ε": [
++      147
++    ],
++    "↓": [
++      148
++    ],
++    "#": [
++      149
++    ],
++    "\"": [
++      150
++    ],
++    "↑": [
++      151
++    ]
++  },
++  "num_symbols": 256,
++  "num_speakers": 1,
++  "speaker_id_map": {},
++  "piper_version": "1.0.0",
++  "language": {
++    "code": "zh_CN",
++    "family": "zh",
++    "region": "CN",
++    "name_native": "简体中文",
++    "name_english": "Chinese",
++    "country_english": "China"
++  },
++  "dataset": "huayan"
++}
+\ No newline at end of file
+diff --git a/docker-compose.override.yml b/docker-compose.override.yml
+new file mode 100644
+index 000000000..0efd13c11
+--- /dev/null
++++ b/docker-compose.override.yml
+@@ -0,0 +1,299 @@
++# 本地部署覆盖层 —— 进 git
++#
++# 位置：仓库根。文件名是 compose 的默认覆盖层（docker-compose.override.yml），
++# 只要在根目录执行 `docker compose` 就会被**自动合并**，不需要 -f。
++# 这是本项目唯一一份 override：以前散在 docs/tutorial-video/ 和 deploy/tutorial-video/
++# 两处，且文件名不在自动加载位，只能靠命令行 -f 记住，换台机器极易漏掉。
++#
++# 启动（在仓库根，一条命令即可，不再有 -f）：
++#   docker compose --profile video-export up -d
++#
++# 背景：宿主 3000 端口被另一个无关容器占用
++#   new-api || 0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
++# 而 docker-compose.yml 里 openmaic 发布的是硬编码 '3000:3000'，
++# 直接 up 会以 "port is already allocated / address already in use" 失败。
++#
++# 这里用 !override 替换（而不是追加）ports 列表，把宿主端口改为 3100。
++# 容器内部的 3000 保持不变 —— RENDER_SERVICE_URL、健康检查等都不受影响。
++#
++# 若哪天 new-api 不再占用 3000，删掉本文件即可回到默认端口。
++#
++# ⚠️ 本文件里所有 ./ 路径都相对**项目目录**（也就是仓库根，即本文件所在目录），
++#    与 `docker-compose.yml` 一致 —— 移动本文件时不要再动相对路径。
++# 两个 TTS 服务共用的构建配置（YAML 锚点）。
++# ⚠️ 必须放在 services 之外 —— 放在里面会被 compose 当成一个名叫 x-tts-shim 的
++#    第三个服务（它有 build+image，会被真的启动起来）。
++x-tts-shim: &tts-shim
++  build:
++    context: ./deploy/tutorial-video/piper-tts
++    dockerfile: Dockerfile
++    # 国内构建加速：pip 走镜像源（compose 支持 :- 默认值，与 openmaic.yml 不同）。
++    # 在 .env 里设 PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple 即可。
++    args:
++      PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
++  # 由 openmaic-piper-tts 更名而来 —— 现在同一个镜像承载 piper 与 edge 两个后端
++  image: openmaic-tts-shim:latest
++  restart: unless-stopped
++
++services:
++  openmaic:
++    ports: !override
++      # 绑回环而不是 0.0.0.0：这是台单人开发机，3100 上没有鉴权，绑全网卡等于
++      # 把课堂生成、导出、上云队列一起放在同网段任何人的浏览器里。要用手机或
++      # 另一台机器预览时，临时改成 '3100:3000' 再 up -d，预览完改回来。
++      - '127.0.0.1:3100:3000'
++
++    # 服务端 provider 声明：上游 RFC #1701 的 openmaic.yml。
++    # 旧的 server-providers.yml 已彻底移除（2026-11-03）：它的 custom-* 条目在
++    # RFC #1701 之后不再参与槽位解析，只会让每次启动多刷一条 WARN。
++    # 只读挂进容器 /app；volumes 是「按目标路径合并」，这里只追加不改写上面那条 openmaic-data。
++    volumes:
++      # 上游 RFC #1701 的模型配置（取代 custom-* 声明式 provider）。
++      # .dockerignore:24 排除了它 ⇒ 镜像里没有，必须挂载；默认读取路径即
++      # /app/openmaic.yml（cwd=WORKDIR=/app），不需要设 OPENMAIC_CONFIG。
++      # ⚠️ 该文件解析失败会让服务**启动直接失败**，改完先校验再重启。
++      - ./openmaic.yml:/app/openmaic.yml:ro
++      # ⚠️ 只挂**需要热更新**的那几个子路径，绝不整目录挂 public/。
++      # 曾经的写法是 `./public:/app/public:ro`，理由是「一份源码、覆盖无差异」——
++      # 那个理由只在 vendor/standalone-player 出现之前成立：那是 `pnpm build`
++      # 在镜像构建期生成、且被 .gitignore 忽略的产物（player.min.js / player.min.css /
++      # player-charts.min.js / katex-fonts.min.css），宿主根本没有。整目录一盖，
++      # 离线 HTML 导出就会 `Standalone player asset unavailable (HTTP 404)` 直接失败。
++      # 另外 Next standalone 在**启动时**缓存 public 的文件清单，中途往挂载里放文件
++      # 仍会 404，必须 restart 才认。
++      # ComfyUI workflow：comfyui-image-adapter 用 fs 读 process.cwd()/public/，
++      # 挂载后改 workflow 免重建镜像。ro：Next.js 不写 public/。
++      - ./public/comfyui-sdxl.json:/app/public/comfyui-sdxl.json:ro
++      - ./public/comfyui-sdxl-fast.json:/app/public/comfyui-sdxl-fast.json:ro
++      # 白标素材（logo / mark）：换图后 up -d --force-recreate openmaic 即可，不重建镜像。
++      - ./public/brand:/app/public/brand:ro
++      # 交付产物归档：Next 写、deliver-sidecar 读（同一份卷，避免跨容器传 100MB+）
++      - ./.workbuddy/deliver/data:/data
++
++    # ---------------------------------------------------------------------
++    # 语言模型 / TTS：openmaic.yml（RFC #1701，取代 custom-* 声明式 provider）
++    # ---------------------------------------------------------------------
++    # provider 本身（id / preset / apiKey / baseUrl / models）与 slot 绑定
++    # 都写在 openmaic.yml 里，只有**密钥与端点**经下面的 environment: 从 .env
++    # 透传进容器。MODEL_ROUTES 已从上游移除，由 `slots` 表达。
++    environment:
++      # ── openmaic.yml 的 ${VAR}（未设置 = 启动直接失败，没有默认值）─────────
++      - CUSTOM_LLM_API_KEY=${CUSTOM_LLM_API_KEY}
++      - CUSTOM_LLM_BASE_URL=${CUSTOM_LLM_BASE_URL}
++      - CUSTOM_LLM_MODEL=${CUSTOM_LLM_MODEL}
++
++      # 关掉 Node 22 的 happy-eyeballs（`autoSelectFamily`）。
++      # 症状：宿主 curl 该端点 200，容器内 `wget` 也 200，但应用报
++      # `Cannot connect to API:`（空消息）、undici 抛 `TypeError: fetch failed`
++      # + `ETIMEDOUT`，且**只有约 0.5 秒**就失败。
++      # 原因：autoSelectFamily 给每个候选地址的单次尝试窗口默认 250ms，而
++      # open.bigmodel.cn 这条链路 TCP 握手就要 ~490ms ⇒ 两次尝试（IPv6、IPv4）
++      # 都在窗口内被判超时。按 IP 直连或关掉该特性即恢复（实测 200）。
++      # 保留项：换成任何高延迟端点（境外中转站）都可能再撞上，故长期开启。
++      - NODE_OPTIONS=--no-network-family-autoselection
++
++      # 弃用兼容：DEFAULT_MODEL 已不设。上游在 openmaic.yml 存在时会忽略它，
++      # 且 legacy registry 里没有 `llm` 这个 id（它是 preset: openai-compatible），
++      # 设了只会每次启动刷一条 `Unknown provider "llm" in DEFAULT_MODEL` 告警。
++      # slot 绑定以 openmaic.yml 的 `slots.llm` 为准。
++
++      # 置空 = 停用。provider-config.ts 用 `process.env.X || undefined`，
++      # 空字符串等同未设置 → DeepSeek 不再出现在服务端 provider 列表里。
++      - DEEPSEEK_API_KEY=
++
++      # ── ComfyUI 图像生成（本地 Desktop，宿主机 8188）───────────────────────
++      # 自托管放行 SSRF 守卫的 localhost/私网目标（设置页 Base URL 填
++      # http://host.docker.internal:8188 时必需）；cloud metadata 端点仍永久拦截。
++      - ALLOW_LOCAL_NETWORKS=${ALLOW_LOCAL_NETWORKS:-}
++
++      # ── 交付流水线（本地私有，不属上游功能）────────────────────────────────
++      # 产物上云与建分享链接由 deliver-sidecar 执行（原因见该服务注释）。
++      # Next 侧只拿到一个内网 URL 和一个共享令牌。
++      - DELIVER_SIDECAR_URL=${DELIVER_SIDECAR_URL:-http://deliver-sidecar:8099}
++      - DELIVER_SIDECAR_TOKEN=${DELIVER_SIDECAR_TOKEN:-}
++      # 每次导出自动上云。不设 = 关闭（上游行为）；开启后由后台 worker 消费
++      # export_deliveries 表，MP4 在服务端取回、其余格式由浏览器上传。
++      - DELIVER_ENABLED=${DELIVER_ENABLED:-}
++      # 与 sidecar 共享的卷；sidecar 只读这个根之下的路径。
++      - DELIVER_DATA_ROOT=/data
++      - DELIVER_CLOUD_ROOT=${DELIVER_CLOUD_ROOT:-/课件}
++      # 飞书自定义机器人（交付完成 / 失败推群）
++      - FEISHU_WEBHOOK_URL=${FEISHU_WEBHOOK_URL:-}
++      - FEISHU_WEBHOOK_SECRET=${FEISHU_WEBHOOK_SECRET:-}
++
++  # 渲染任务硬超时 —— 默认 45 分钟（render-service/src/config.ts:88：
++  #   jobDeadlineMs: intEnv('RENDER_JOB_DEADLINE_MS', 45 * 60 * 1000)）
++  #
++  # 为什么需要抬高：mRQO6WQiBW 这堂课共 48,993 帧 / 1633 秒（30fps），
++  # 实测捕获速率约 17.6 帧/秒（单 worker，screenshot 模式），跑完需要 ~46.4 分钟，
++  # 刚好越过 45 分钟上限。2026-09-14 16:21 那次渲染就是在 47,442/48,993 帧（96.8%）
++  # 被 deadline_exceeded 掐断，前功尽弃 —— 只差约 1.4 分钟。
++  #
++  # 2026-10-20 实测（14 场景，1080p/30/standard，58971 帧）：74.2 毫秒/帧、
++  # 渲染 4373.5s（72.9 分钟），成片 32.76 分钟。90 分钟只剩 17 分钟余量，
++  # 再长一点的课件必然被掐。故抬到 150 分钟：1080p/24/standard 约 47,177 帧
++  # ≈ 58 分钟，1080p/30 更长课件也有 ~77 分钟可烧，都留足一半余量。
++  # 前端轮询预算跟随这里下发的 deadlineMs（+5 分钟组装余量，上限 4 小时），
++  # 所以改这个值即可，不用再动 lib/store/video-render.ts。
++  render-service:
++    environment:
++      - RENDER_JOB_DEADLINE_MS=${RENDER_JOB_DEADLINE_MS:-9000000}
++      # 导出耗时台账：每次渲染完成追加一行 JSON（总耗时 + plan/chunks/assemble
++      # 三阶段耗时 + 当时的 chunk 配置）。容器内 /tmp 会随 --force-recreate 丢失，
++      # 而对比「改配置前 / 改配置后」恰恰需要跨重建保留，所以挂到宿主机 logs/。
++      - RENDER_METRICS_PATH=/var/log/openmaic/render-metrics.jsonl
++      # 渲染产物根目录（render-service/src/config.ts:119 里 tmpDir 的默认值就是
++      #   /tmp/openmaic-renders）。默认落在容器可写层 ⇒ 任何一次 compose recreate
++      #   都会连成片一起删掉，而 job 状态（job-store 与 LocalDiskArtifactStore 都是
++      #   内存结构）同时清空，查询接口只剩 404 —— 事后无从追回。
++      #
++      # 2026-11-07 实打实吃过一次：job 125c1306 渲了 31 分钟、31268 帧、
++      #   11:40:56 succeeded（metrics 有据），12:09 一次 recreate 后成片蒸发了。
++      # 所以把 tmpDir 移出 /tmp 并挂到宿主 logs/（日志/产物均被 .gitignore 忽略）：
++      #   重建后哪怕接口查不到状态，也能直接从磁盘捞回 per-job 输出目录里的 mp4：
++      #     logs/render-projects/<jobId>/…
++      - PRODUCER_TMP_PROJECT_DIR=/var/lib/openmaic/render-projects
++    volumes:
++      # logs/ 已被 .gitignore 忽略 ⇒ 台账不进 commit。宿主机侧路径：
++      #   logs/render-metrics/render-metrics.jsonl
++      - ./logs/render-metrics:/var/log/openmaic
++      # 渲染中间产物 + 成片，跨重建保留。宿主机侧：logs/render-projects/
++      # 注意会累积（一节课一个目录，几百 MB 量级），定期清理即可。
++      - ./logs/render-projects:/var/lib/openmaic/render-projects
++
++  # 本地中文 TTS shim —— 一个镜像、两个后端
++  #
++  # 为什么有它：Lemonade/Kokoro 的中文是坏的（音素前端错配，详见 .env.local 第 7 节），
++  # 而 Piper 自带中文 G2P、edge-tts 中英混排更好，两者 ASR 实测均正确。
++  # 原 Lemonade 那套（独立 compose + 1.04GB 镜像 + 444MB 模型卷 + 专属网络）
++  # 已于 2026-09-15 全部删除，不再保留。
++  #
++  # 对外契约刻意做成 OpenAI 的 POST /v1/audio/speech —— 于是它们可以在
++  # openmaic.yml 里用 `preset: openai-tts` + 自建 baseUrl 声明（见该文件），
++  # 服务端按 registry 里的 openai-tts 适配器直接调用。
++  # 容器本身对 OpenMAIC 完全无感，不需要任何环境变量来「认领」它。
++  #
++  # 两个服务共用同一镜像、同一 Dockerfile，靠 command 里的 --backend 区分：
++  #   piper-tts:8090  完全离线（22.05kHz WAV）。**可选档，默认不启动**，见下方 profiles
++  #   edge-tts :8091  服务端生成默认（24kHz MP3；需容器能出网到微软端点）
++  #
++  # 构建上下文是 piper-tts/ 子目录（只有 server.py + 60MB 音色），
++  # 避免把上一层的旁白缓存也塞进构建上下文。
++  #
++  # ── 为什么 piper 降为可选档（2026-11-03）────────────────────────────────
++  # 它从来没有被自动接管过（2026-11-11 口径按层区分）：
++  #   · 配置层：`openmaic.yml` 的 slots.tts 单指派 edge-tts:edge-tts，无 fallback 键；
++  #     主链路 POST /api/generate/tts 只取这一个 provider，piper 不会自动顶上。
++  #   · 运行时：agent 链路 scene-tts.ts 的 fallbackCandidates() 已在提交 652ff977 修好，
++  #     主 provider 运行时失败会切到其他启用的服务端 TTS provider；
++  #     TTS_PROVIDERS[id] 仍会把 custom-* 和 piper 过滤掉，所以也不会掉到 piper。
++  # 结果：它此前常驻内存只为了每 30s 答一次 healthcheck。
++  #
++  # 更关键的是它**不适合当兜底**：自带的中文 G2P 会把技术词念错
++  # （实测 `BM25` → 「LM25」、`recall@4` → 「个二三四」）。这种旁白交不出去，
++  # 真出问题时的正确做法是换云 TTS provider，不是退回 piper。
++  #
++  # 所以保留能力、去掉常驻。需要时手动开：
++  #   docker compose --profile tts-fallback up -d piper-tts
++  # 开了之后还要在 openmaic.yml 里手动把 slots.tts 指过来才算生效 ——
++  # 它不会自动接管，这正是上面那段说的意思。
++  piper-tts:
++    <<: *tts-shim
++    container_name: openmaic-piper-tts
++    profiles:
++      - tts-fallback
++    command: ['--backend', 'piper', '--port', '8090']
++    # OpenMAIC 通过 compose 网络用服务名访问；宿主侧只绑回环，便于本地 curl 自测。
++    ports:
++      - '127.0.0.1:8090:8090'
++    healthcheck:
++      test:
++        - CMD
++        - python
++        - -c
++        - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=3).status==200 else 1)
++      interval: 30s
++      timeout: 5s
++      retries: 5
++      start_period: 20s
++
++  # 服务端生成默认后端 —— openmaic.yml 的 `slots.tts: edge-tts:edge-tts`。
++  # ⚠️ 配置层没有 failover：slots.tts 是单指派，piper 不会自动接管。
++  # 但 agent 运行时已有 provider failover（652ff977 / scene-tts.ts:399-404）；
++  # 两层区别与 piper 不适合当兜底的原因见上方 piper 那段注释。
++  # edge-tts 走微软 consumer 端点（非官方 API），容器需能解析并连上
++  # speech.platform.bing.com:443。
++  #
++  # 代理：默认仍走本机 Clash（7897），但直连是可用的，代理属可选保险。
++  #   · 2026-09-17：直连间歇性失败（ClientConnectorError，重试 3 次每次 27~47s，
++  #     OpenMAIC 30s 超时先触发 → 课堂 TTS 静默失败），经代理 3/3 稳定，故默认开。
++  #   · 2026-11-03 复测：容器内直连 10/10 成功。当初的失败更像当时网络的问题，
++  #     不是端点本身的稳定性问题。
++  # 客户机器没装 Clash 时，务必把 EDGE_TTS_PROXY 置空（= 直连）：保留一个不存在的
++  # host.docker.internal:7897 会让**所有**出网都超时，比代理本身更致命。
++  # edge-tts 7.x 的 aiohttp 会话是 trust_env=True，容器内设 HTTPS_PROXY 即生效。
++  # NO_PROXY 必须带上 127.0.0.1/localhost —— healthcheck 用 urllib 走本机回环，
++  # 不排除会被代理环境变量劫持导致假死。
++  edge-tts:
++    <<: *tts-shim
++    container_name: openmaic-edge-tts
++    command: ['--backend', 'edge', '--port', '8091', '--edge-voice', 'zh-CN-XiaoxiaoNeural']
++    environment:
++      - HTTPS_PROXY=${EDGE_TTS_PROXY:-http://host.docker.internal:7897}
++      - HTTP_PROXY=${EDGE_TTS_PROXY:-http://host.docker.internal:7897}
++      - NO_PROXY=localhost,127.0.0.1
++    ports:
++      - '127.0.0.1:8091:8091'
++    healthcheck:
++      test:
++        - CMD
++        - python
++        - -c
++        - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8091/health',timeout=3).status==200 else 1)
++      interval: 30s
++      timeout: 5s
++      retries: 5
++      start_period: 20s
++
++  # 阿里云盘交付 sidecar —— 本地私有能力，不属于上游
++  #
++  # 为什么必须独立成容器，而不是在 Next 里直接调 CLI：
++  #   · render-service 默认 RENDER_EGRESS_LOCKDOWN=true，出站被 iptables DROP，
++  #     自己发不出任何请求 ⇒ 上云只能由有出网权限的 Next 侧代劳
++  #   · 阿里云盘官方 OpenAPI 需要人工审核的应用凭据（社区反馈申请两个月无回应），
++  #     所以改用第三方 CLI aliyunpan（走网页端接口）
++  #   · CLI 塞进上游镜像会污染 Dockerfile，独立容器可单独升级、单独重启
++  #
++  # 登录态：宿主执行一次 `aliyunpan login`（扫码），把生成的 aliyunpan_config.json
++  # 放进 .workbuddy/deliver/aliyunpan-config/ 即可。该配置跨平台通用，Linux 容器
++  # 直接可读（已实测）。
++  #
++  # 接口：GET /health · POST /upload · POST /share
++  # 分享一律用 -mode 1（私密，4 位提取码）+ -time 0（永久）：
++  #   -mode 3 是快传，官方语义是「接收方保存后链接失效」，一条链接只能卖一个人
++  #   -mode 1/2 仅支持资源库，所以上传目标盘必须是资源库（cli 输出会写明「目标网盘」）
++  deliver-sidecar:
++    build:
++      context: ./deploy/deliver-sidecar
++      dockerfile: Dockerfile
++    image: openmaic-deliver-sidecar:latest
++    container_name: openmaic-deliver-sidecar
++    restart: unless-stopped
++    environment:
++      - DELIVER_SIDECAR_TOKEN=${DELIVER_SIDECAR_TOKEN:-}
++      - DELIVER_DATA_ROOT=/data
++    volumes:
++      - ./.workbuddy/deliver/aliyunpan-config:/config
++      - ./.workbuddy/deliver/data:/data
++    # 只绑回环，宿主侧 curl 自测用；容器间走服务名，不需要对外暴露
++    ports:
++      - '127.0.0.1:8099:8099'
++    healthcheck:
++      test:
++        - CMD-SHELL
++        - >-
++          node -e "fetch('http://127.0.0.1:8099/health',{headers:{'x-deliver-token':process.env.DELIVER_SIDECAR_TOKEN||''}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
++      interval: 60s
++      timeout: 35s
++      retries: 3
++      start_period: 15s
+diff --git a/docker-compose.yml b/docker-compose.yml
+index bd8c4388e..032dea74b 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -17,6 +17,8 @@ services:
+         - NEXT_PUBLIC_SHOW_VOCATIONAL_TEST_UI=${NEXT_PUBLIC_SHOW_VOCATIONAL_TEST_UI:-}
+         - NEXT_PUBLIC_ENABLE_VIDEO_EXPORT=${NEXT_PUBLIC_ENABLE_VIDEO_EXPORT:-}
+         - NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION=${NEXT_PUBLIC_VIDEO_EXPORT_CTA_DESTINATION:-}
++        - NEXT_PUBLIC_AIGC_PROVIDER=${NEXT_PUBLIC_AIGC_PROVIDER:-}
++        - NEXT_PUBLIC_AIGC_CONTENT_ID=${NEXT_PUBLIC_AIGC_CONTENT_ID:-}
+         - NEXT_PUBLIC_ENABLE_PPTX_IMPORT=${NEXT_PUBLIC_ENABLE_PPTX_IMPORT:-}
+         - NEXT_PUBLIC_WORKBENCH_ENABLED=${NEXT_PUBLIC_WORKBENCH_ENABLED:-}
+         # Previous name of NEXT_PUBLIC_WORKBENCH_ENABLED, still read for one release.
+@@ -159,6 +161,20 @@ services:
+       # RENDER_MAX_QUEUE cap. Set this >0 only with a trusted proxy supplying
+       # per-user identity (see render-service/README.md).
+       - RENDER_MAX_JOBS_PER_USER=0
++      # Append-only timing ledger: one JSON line per finished render, carrying
++      # the wall time, the executor's stage breakdown, and the chunk settings
++      # that produced it. This is the only place an export's duration survives a
++      # restart (JobStore is in memory and container logs rotate), so a
++      # before/after comparison of a config change needs it. Defaults to the
++      # container's /tmp; bind a host directory over the parent to keep it.
++      - RENDER_METRICS_PATH=${RENDER_METRICS_PATH:-/tmp/openmaic-render-metrics.jsonl}
++      # Implicit AIGC label (GB 45438-2025 §6.1): the service's own name and a
++      # content number written into the MP4 container on top of the visible
++      # corner label burned into the frames. Unset = no metadata claim. The
++      # content id defaults to the render job id (one number per export); set
++      # it to a deployment-wide code if your numbering lives elsewhere.
++      - AIGC_PROVIDER=${AIGC_PROVIDER:-}
++      - AIGC_CONTENT_ID=${AIGC_CONTENT_ID:-}
+       - RENDER_PREVIEW_TIMEOUT_MS=${RENDER_PREVIEW_TIMEOUT_MS:-20000}
+       - RENDER_INTERACTIVE_RUNTIME_WAIT_MS=${RENDER_INTERACTIVE_RUNTIME_WAIT_MS:-2000}
+       - INTERACTIVE_ASSET_BASE_URL=${INTERACTIVE_ASSET_BASE_URL:-}
+diff --git a/lib/server/model-config/openmaic-yml.ts b/lib/server/model-config/openmaic-yml.ts
+index 104f5217c..2267adf32 100644
+--- a/lib/server/model-config/openmaic-yml.ts
++++ b/lib/server/model-config/openmaic-yml.ts
+@@ -256,6 +256,28 @@ const lockSchema = z.union([z.literal('all'), z.array(z.string())], {
+   error: 'expected "all" or a list of slots',
+ });
+ 
++/**
++ * The deployment's own product identity (white-label). Purely cosmetic, so the
++ * schema only refuses the wrong type: a value the renderer cannot use falls
++ * back to the shipped brand instead of keeping the server from starting.
++ */
++const brandSchema = z
++  .object({
++    /** Product name shown in page titles and logo alt text. */
++    name: z.string().min(1),
++    /** Short name for space-constrained spots; defaults to `name`. */
++    shortName: z.string().min(1).optional(),
++    /** Horizontal logo, as a path under `public/`. */
++    logo: z.string().min(1).optional(),
++    /** Square mark (favicon, headers), as a path under `public/`. */
++    mark: z.string().min(1).optional(),
++    /** Whether the logo already carries the wordmark. */
++    logoHasWordmark: z.boolean().optional(),
++    themeColor: z.string().min(1).optional(),
++    themeColorDark: z.string().min(1).optional(),
++  })
++  .strict();
++
+ const fileSchema = z
+   .object({
+     providers: z
+@@ -267,6 +289,8 @@ const fileSchema = z
+     lock: lockSchema.optional(),
+     /** Whether users may add providers, keys and token plans of their own (default true). */
+     allowUserKeys: z.boolean().optional(),
++    /** This deployment's own product identity (white-label). */
++    brand: brandSchema.optional(),
+     // Never accepted: reported with the key that replaced it.
+     policy: z
+       .never({
+diff --git a/lib/server/provider-config.ts b/lib/server/provider-config.ts
+index 9e8a784a0..932cc88df 100644
+--- a/lib/server/provider-config.ts
++++ b/lib/server/provider-config.ts
+@@ -669,6 +669,23 @@ export function resolvePDFBaseUrl(providerId: string, clientBaseUrl?: string): s
+   return resolveSectionBaseUrl('pdf', providerId, clientBaseUrl);
+ }
+ 
++// ---------------------------------------------------------------------------
++// Public API — TTS deployment fallbacks
++// ---------------------------------------------------------------------------
++
++/** Server-configured key for a legacy TTS provider (used by narration failover). */
++export function resolveTTSApiKey(providerId: string, clientKey?: string): string {
++  return resolveSectionApiKey('tts', providerId, clientKey);
++}
++
++/** Server endpoint for a legacy TTS provider, falling back to its catalog default. */
++export function resolveTTSBaseUrl(providerId: string, clientBaseUrl?: string): string | undefined {
++  return (
++    resolveSectionBaseUrl('tts', providerId, clientBaseUrl) ||
++    TTS_PROVIDERS[providerId as keyof typeof TTS_PROVIDERS]?.defaultBaseUrl
++  );
++}
++
+ // ---------------------------------------------------------------------------
+ // Public API — Image Generation
+ // ---------------------------------------------------------------------------
+diff --git a/openmaic.example.yml b/openmaic.example.yml
+index 84b44f96b..6c1612d41 100644
+--- a/openmaic.example.yml
++++ b/openmaic.example.yml
+@@ -169,3 +169,22 @@ slots:
+ # Add sandbox to the existing lock list (or use lock: all) to make it read-only:
+ # lock: [sandbox]
+ # A locked, absent sandbox section stays disabled.
++
++# The product identity this deployment shows (white-label). Optional: without
++# it every surface uses the shipped OpenMAIC brand. Cosmetic only — a value the
++# renderer cannot use falls back to the shipped brand instead of stopping the
++# server. `logo` and `mark` are paths under public/, which the Docker override
++# mounts from the host, so new artwork needs no rebuild. The env equivalents are
++# OPENMAIC_BRAND_* (see .env.example), read when this block is absent.
++#
++# `logo` is drawn on both the light and the dark palette, so export it with its
++# own background (or as a mid-tone mark) rather than dark glyphs on
++# transparency, which disappear in dark mode.
++# brand:
++#   name: 智造学堂
++#   shortName: 智造学堂
++#   logo: /brand/logo-horizontal.png
++#   mark: /brand/mark.png
++#   logoHasWordmark: true
++#   themeColor: "#0F6E56"
++#   themeColorDark: "#3DD6A8"
+diff --git a/package.json b/package.json
+index 2c82fd53e..d2503c9bc 100644
+--- a/package.json
++++ b/package.json
+@@ -25,6 +25,7 @@
+     "check": "prettier . --check",
+     "format": "prettier . --write",
+     "test": "vitest run",
++    "test:local": "node scripts/test-local.mjs",
+     "test:package-tarballs": "node scripts/smoke-test-package-tarballs.mjs",
+     "test:e2e": "playwright test",
+     "test:e2e:ui": "playwright test --ui",
+diff --git a/scripts/test-local.mjs b/scripts/test-local.mjs
+new file mode 100644
+index 000000000..d9fe6baf7
+--- /dev/null
++++ b/scripts/test-local.mjs
+@@ -0,0 +1,165 @@
++#!/usr/bin/env node
++/**
++ * Run the test suite without letting the deployment's model configuration
++ * change what the tests see.
++ *
++ * The server reads `openmaic.yml` from the working directory at startup, and
++ * that file is the operator's real deployment configuration. Tests that expect
++ * the legacy provider variables therefore fail on a developer machine that has
++ * one, and the failures read like regressions even though nothing in the code
++ * changed. A blank file is no substitute: the file's presence is what switches
++ * slot resolution away from the legacy providers.
++ *
++ * So the suite runs from a mirror directory that links every top-level
++ * directory of the checkout but has no `openmaic.yml` of its own. The
++ * repository is never modified, which matters here because a running container
++ * bind-mounts that file: moving it out of the tree breaks the mount until the
++ * container is recreated.
++ *
++ * Usage:
++ *   npm run test:local                 # whole suite
++ *   npm run test:local -- tests/api    # one directory or file
++ *   npm run test:local -- -t "some test name"
++ */
++import { spawn } from 'node:child_process';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const vitest = path.join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
++const deployConfig = path.join(repoRoot, 'openmaic.yml');
++
++if (!fs.existsSync(vitest)) {
++  console.error(
++    `test:local: cannot find ${path.relative(repoRoot, vitest)} — run the install step first.`,
++  );
++  process.exit(1);
++}
++
++/** Link one directory from the checkout into the mirror. */
++function linkDir(target, link) {
++  // Windows needs a junction to link a directory without elevation; a plain
++  // symlink elsewhere. Both are dir links, so removal must not recurse.
++  fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
++}
++
++/** Remove a directory link without touching what it points at. */
++function unlinkDir(link) {
++  try {
++    fs.unlinkSync(link);
++  } catch {
++    // Windows keeps directory links as reparse points: only rmdir drops the
++    // link itself, and it fails on a real directory, which is what we want.
++    fs.rmdirSync(link);
++  }
++}
++
++/**
++ * Top-level files the mirror must not expose. `openmaic.yml` is the entire
++ * point of the mirror; the two `.env` files carry the operator's real keys and
++ * no test may see them (see tests/setup-env.ts).
++ */
++const MIRROR_SKIP_FILES = new Set(['openmaic.yml', '.env', '.env.local']);
++
++function makeMirror() {
++  // Inside the temp directory, not the checkout: a mirror that lives in the
++  // tree would show up in git status and in file watchers.
++  const mirror = fs.mkdtempSync(path.join(os.tmpdir(), 'openmaic-test-local-'));
++  for (const entry of fs.readdirSync(repoRoot, { withFileTypes: true })) {
++    const target = path.join(repoRoot, entry.name);
++    const link = path.join(mirror, entry.name);
++    try {
++      if (entry.isDirectory()) {
++        linkDir(target, link);
++      } else if (!MIRROR_SKIP_FILES.has(entry.name)) {
++        // Directories link, files copy. Guard tests resolve paths against the
++        // working directory (`eslint.config.mjs`, `instrumentation.ts`,
++        // `package.json`), so a mirror holding only directories made them fail
++        // with ENOENT while saying nothing about the code. Copying is the only
++        // portable option: a file symlink needs a privilege Windows does not
++        // grant by default, and a hard link fails across drives, which is
++        // exactly where the temp directory usually lives.
++        fs.copyFileSync(target, link);
++      }
++    } catch (error) {
++      // A directory another process holds open should not stop the run; the
++      // tests that need it will say so.
++      console.error(`test:local: could not mirror ${entry.name}: ${error.message}`);
++    }
++  }
++  return mirror;
++}
++
++let mirror = null;
++let cleaned = false;
++
++function cleanup() {
++  if (cleaned) return;
++  cleaned = true;
++  if (!mirror) return;
++  for (const name of fs.readdirSync(mirror)) {
++    try {
++      unlinkDir(path.join(mirror, name));
++    } catch {
++      // Leave whatever cannot be removed; it is a temp directory.
++    }
++  }
++  try {
++    fs.rmdirSync(mirror);
++  } catch {
++    // Same: a leftover temp directory is not worth failing a test run over.
++  }
++}
++
++const isolate = fs.existsSync(deployConfig) || !!process.env.OPENMAIC_CONFIG?.trim();
++if (isolate) {
++  mirror = makeMirror();
++  console.log(
++    `test:local: running from ${mirror} so ./openmaic.yml is not read (the checkout is untouched)`,
++  );
++}
++
++const args = ['run', '--root', repoRoot, ...process.argv.slice(2)];
++const child = spawn(process.execPath, [vitest, ...args], {
++  cwd: mirror ?? repoRoot,
++  stdio: 'inherit',
++  // A configuration named from the environment is the operator's real one too.
++  env: (() => {
++    const env = { ...process.env };
++    delete env.OPENMAIC_CONFIG;
++    return env;
++  })(),
++});
++
++for (const signal of ['SIGINT', 'SIGTERM']) {
++  process.on(signal, () => {
++    // The child shares the terminal and usually sees the signal first; the
++    // forward covers the case where only this process did.
++    child.kill(signal);
++    cleanup();
++    process.exit(1);
++  });
++}
++
++// A crash still has to drop the mirror links.
++process.on('exit', () => {
++  try {
++    cleanup();
++  } catch {
++    // Nothing useful left to do while exiting.
++  }
++});
++
++child.on('error', (error) => {
++  cleanup();
++  console.error(`test:local: failed to start vitest: ${error.message}`);
++  process.exit(1);
++});
++
++child.on('exit', (code, signal) => {
++  cleanup();
++  // A killed child has no code; report it as a failure rather than success.
++  process.exit(signal ? 1 : (code ?? 1));
++});
+diff --git a/tests/server/model-config/openmaic-yml.test.ts b/tests/server/model-config/openmaic-yml.test.ts
+index 971ea4fa5..342c8134c 100644
+--- a/tests/server/model-config/openmaic-yml.test.ts
++++ b/tests/server/model-config/openmaic-yml.test.ts
+@@ -115,6 +115,16 @@ describe('parseModelConfig', () => {
+     ]);
+   });
+ 
++  it('carries the deployment brand, and still refuses a misspelled key in it', () => {
++    expect(parseModelConfig('brand:\n  name: 智造学堂\n  themeColor: "#0F6E56"\n').brand).toEqual({
++      name: '智造学堂',
++      themeColor: '#0F6E56',
++    });
++    // Cosmetic, but a wrong key is a typo the operator must see rather than a
++    // silently half-applied brand.
++    expect(issuesOf('brand:\n  name: Acme\n  logoSrc: /brand/logo.png\n')[0]).toMatch(/^brand:/);
++  });
++
+   it('keeps loading a provider whose preset was retired (veo) and the slots naming it', () => {
+     // Google shut down the Veo provider's last models (#1940). A file written
+     // for an earlier version must not stop the server; the deployment layer

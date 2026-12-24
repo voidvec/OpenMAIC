@@ -1,0 +1,1290 @@
+diff --git a/lib/server/agent-runtime/generate-image.ts b/lib/server/agent-runtime/generate-image.ts
+index 93f270ed1..0288526c0 100644
+--- a/lib/server/agent-runtime/generate-image.ts
++++ b/lib/server/agent-runtime/generate-image.ts
+@@ -281,6 +281,7 @@ export function generateImagePromptBlock(): string {
+     'When the page needs a new visual rather than an existing URL, call `generate_image` first, then apply its returned `src` with `patch_stage` set or add an image element; generate_image never edits the page.',
+     "When a NEW page needs visuals, obtain that page's real srcs right before generating it, by reusing material or calling generate_image, then put each image on the page as you build it, as the Writing pages section describes, so the layout is made around it; media generation tools never edit the page.",
+     'Generate images one page at a time, just before the page that uses them, never as a batch for the whole course before its first page exists.',
++    'Choose visuals on demand, not per page: add an image only where it genuinely clarifies the content (a concept diagram, metaphor, worked example, or scene illustration); narration- or list-driven pages work well text-only, so never force an image onto every page.',
+   ].join('\n');
+ }
+ 
+diff --git a/lib/server/agent-runtime/scene-tts.ts b/lib/server/agent-runtime/scene-tts.ts
+index addb6e9cb..8910f0168 100644
+--- a/lib/server/agent-runtime/scene-tts.ts
++++ b/lib/server/agent-runtime/scene-tts.ts
+@@ -15,18 +15,32 @@ import { ModelAuthorizationError } from '@/lib/server/model-config/model-authori
+ import { getVoiceRegistrationAdapter } from '@/lib/audio/voice-registration';
+ import { audioFailureKind } from '@/lib/audio/provider-error';
+ import { DEFAULT_TTS_MODELS, DEFAULT_TTS_VOICES, TTS_PROVIDERS } from '@/lib/audio/constants';
+-import { generateTTS, TTSRateLimitError, TTSRequestTimeoutError } from '@/lib/audio/tts-providers';
++import {
++  generateTTS,
++  TTSRateLimitError,
++  TTSRequestTimeoutError,
++  type TTSGenerationResult,
++} from '@/lib/audio/tts-providers';
+ import { runFailureCode, type RunFailureErrorCode } from '@/lib/server/generation/run/failure-code';
+ import { SCENE_MAX_RETRIES, withRouteRetry } from '@/lib/server/generation/run/retry';
+ import { isUpstreamQuotaExhausted } from '@/lib/server/llm-error-response';
+ import { createSemaphore } from '@/lib/utils/concurrency';
+-import type { TTSProviderId, TTSSpeaker } from '@/lib/audio/types';
++import type { ConfiguredTTSVoice, TTSProviderId, TTSSpeaker } from '@/lib/audio/types';
+ import { BROWSER_NATIVE_TTS_PROVIDER_ID } from '@/lib/audio/provider-enablement';
+ import type { LegacySpeechAction, SpeechAction } from '@/lib/types/action';
+ import type { GeneratedAgentConfig, Scene } from '@/lib/types/stage';
+ import { adapterOptions } from '@/lib/server/model-config/adapter-options';
+-import { resolveTTSModel, slotTTSModel } from '@/lib/server/provider-config';
++import {
++  enabledServerTTSProviderIds,
++  resolveTTSApiKey,
++  resolveTTSBaseUrl,
++  resolveTTSModel,
++  slotTTSModel,
++} from '@/lib/server/provider-config';
+ import { persistClassroomMediaBytes } from '@/lib/server/classroom-media-bytes';
++import { createLogger } from '@/lib/logger';
++
++const log = createLogger('SceneTts');
+ 
+ export interface SceneTtsFailure {
+   id: string;
+@@ -246,6 +260,28 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+   });
+ }
+ 
++/** One ready-to-call TTS provider: config resolved once, before synthesis. */
++interface TtsCandidate {
++  providerId: TTSProviderId;
++  apiKey: string;
++  baseUrl: string | undefined;
++  voice: string;
++  /** The deployment's configured voice list, when the provider declares one. */
++  voices?: ConfiguredTTSVoice[];
++  modelId: string;
++  managed: boolean;
++  /** Set on a managed connection: the gate key of the slot's own account. */
++  deploymentProviderId?: string;
++  publicOnly: boolean;
++  providerOptions?: Record<string, unknown>;
++  /**
++   * The slot's own connection, when this candidate is the assignment. The
++   * fallbacks are built from legacy env vars and have no connection to
++   * authorize against.
++   */
++  connection?: MediaConnection;
++}
++
+ function narratorVoice(roster: SceneTtsInput['roster']) {
+   return roster?.find((agent) => agent.role === 'teacher' && agent.voiceConfig)?.voiceConfig;
+ }
+@@ -331,6 +367,237 @@ export function hasConfiguredTtsCapability(
+   return true;
+ }
+ 
++function defaultVoice(providerId: TTSProviderId) {
++  return DEFAULT_TTS_VOICES[providerId as keyof typeof DEFAULT_TTS_VOICES] || '';
++}
++
++/** The candidate for the slot's own connection (the tts slot's assignment). */
++function slotCandidate(
++  connection: Exclude<MediaConnection, 'off'>,
++  bound: ReturnType<typeof narratorVoice>,
++): TtsCandidate {
++  const providerId = connection.providerId as TTSProviderId;
++  const voice =
++    bound?.providerId === providerId && bound.voiceId
++      ? bound.voiceId
++      : configuredDefaultVoice(connection.options, connection.voices) || defaultVoice(providerId);
++  const model =
++    connection.modelId ?? (DEFAULT_TTS_MODELS[providerId as keyof typeof DEFAULT_TTS_MODELS] || '');
++  // A configured slot's own model; the legacy server pins apply only to a default.
++  const modelId =
++    (connection.origin === 'configuration'
++      ? slotTTSModel(providerId, model, voice, connection.voices)
++      : resolveTTSModel(providerId, model, voice, connection.voices)) || '';
++  // Authorizing the wire model is a per-line check, not a per-run one: a
++  // refusal must reach the caller as a failure of that line, and it must come
++  // after the saved voice is checked (see requestNarration).
++  return {
++    providerId,
++    apiKey: connection.apiKey ?? '',
++    baseUrl: connection.baseUrl,
++    voice,
++    ...(connection.voices ? { voices: connection.voices } : {}),
++    modelId,
++    managed: connection.managed,
++    deploymentProviderId: connection.deploymentProviderId,
++    publicOnly: connection.userEndpoint,
++    providerOptions: adapterOptions(connection),
++    connection,
++  };
++}
++
++/**
++ * The legacy deployment providers this instance also serves, as fallbacks
++ * behind the slot's assignment. Only enabled providers survive (force-disabled
++ * loses, #665), and one that cannot resolve a model is dropped rather than
++ * turning every narration line into a failure: a fallback must never be worse
++ * than having none.
++ */
++function fallbackCandidates(
++  primaryId: TTSProviderId,
++  bound: ReturnType<typeof narratorVoice>,
++): TtsCandidate[] {
++  const candidates: TtsCandidate[] = [];
++  for (const rawId of enabledServerTTSProviderIds()) {
++    const providerId = rawId as TTSProviderId;
++    if (providerId === primaryId || providerId === BROWSER_NATIVE_TTS_PROVIDER_ID) continue;
++    const provider = TTS_PROVIDERS[providerId as keyof typeof TTS_PROVIDERS];
++    if (!provider) continue;
++    const apiKey = resolveTTSApiKey(providerId);
++    if (provider.requiresApiKey && !apiKey) continue;
++    const voice =
++      bound?.providerId === providerId && bound.voiceId ? bound.voiceId : defaultVoice(providerId);
++    let modelId = '';
++    try {
++      modelId =
++        resolveTTSModel(
++          providerId,
++          DEFAULT_TTS_MODELS[providerId as keyof typeof DEFAULT_TTS_MODELS] || '',
++          voice,
++        ) || '';
++    } catch {
++      continue;
++    }
++    candidates.push({
++      providerId,
++      apiKey,
++      baseUrl: resolveTTSBaseUrl(providerId),
++      voice,
++      modelId,
++      // Operator configuration: its endpoint may be on a local network and is
++      // not a caller-supplied URL to police.
++      managed: true,
++      publicOnly: false,
++    });
++  }
++  return candidates;
++}
++
++/**
++ * Gate identity for one candidate. The concurrency cap and the Retry-After
++ * deadline belong to the account a call is billed to, and two candidates are
++ * two accounts — a failover must not inherit the first provider's cooldown.
++ */
++function candidateGateIdentity(candidate: TtsCandidate): ConnectionGateIdentity {
++  return {
++    providerId: candidate.providerId,
++    baseUrl: candidate.baseUrl,
++    apiKey: candidate.apiKey,
++    managed: candidate.managed,
++    deploymentProviderId: candidate.deploymentProviderId,
++  };
++}
++
++/**
++ * One narration line through one candidate: take its connection slot, wait out
++ * any Retry-After the account is serving, and retry the same provider on a
++ * retryable failure. Gating and pacing stay one account's problem; deciding
++ * that the account is unusable and moving on is the caller's job.
++ *
++ * The in-flight slot covers the provider call only: the retry sleep and the
++ * cooldown wait do not hold it. A retryable rate limit stores Retry-After on the
++ * connection, so the last attempt and a parallel call still wait before the next
++ * acquire. A quota refusal does not. A wait the remaining tool budget cannot
++ * cover fails this line instead of sleeping. A timeout still aborts the tool
++ * instead of being retried.
++ */
++async function requestNarration(
++  candidate: TtsCandidate,
++  held: { key: string; entry: ProviderGateEntry },
++  speech: SpeechAction,
++  input: SceneTtsInput,
++  startedAt: number,
++  /**
++   * Retries for this provider before the caller moves to the next one. With a
++   * single candidate that is the only way forward, so it keeps the classroom
++   * clip's budget. With several, backing off on a provider that just refused is
++   * time the next provider could have spent speaking — the failover is the
++   * retry.
++   */
++  maxRetries: number,
++): Promise<TTSGenerationResult> {
++  let retryAfterMs = 0;
++  let lastError: unknown;
++  return withRouteRetry(
++    async () => {
++      if (input.signal?.aborted) throw new Error('aborted');
++      for (;;) {
++        await waitForConnectionCooldown(held.entry, input, startedAt);
++        // Re-check inside the slot. A queued caller can be released after a
++        // sibling records Retry-After; leave the slot and wait outside it.
++        let deferred = false;
++        const audio = await held.entry.gate.run(async () => {
++          if (held.entry.notBefore > Date.now()) {
++            deferred = true;
++            return undefined;
++          }
++          try {
++            // Check the saved voice against this provider before spending a
++            // call, and authorize the wire model it resolves to. Both failures
++            // are the line's, not the run's: the caller records them and moves
++            // to the next candidate.
++            getVoiceRegistrationAdapter(candidate.providerId)?.assertVoiceCompatible?.(
++              candidate.voice,
++              candidate.voices,
++            );
++            // Resolve and authorize the wire model only after checking the saved voice.
++            if (candidate.connection) {
++              authorizeMediaModel(candidate.connection, 'tts', candidate.modelId);
++            }
++            // A provider that designs a voice from a description needs the
++            // narrator's identity, not just the raw voice id (upstream #2197).
++            const speaker = narratorSpeaker(input.roster);
++            return await generateTTS(
++              {
++                providerId: candidate.providerId,
++                modelId: candidate.modelId,
++                apiKey: candidate.apiKey,
++                baseUrl: candidate.baseUrl,
++                managed: candidate.managed,
++                publicOnly: candidate.publicOnly,
++                voice: candidate.voice,
++                ...(candidate.voices ? { voices: candidate.voices } : {}),
++                speed: speech.speed,
++                // The provider's own options (a VoxCPM backend, say).
++                providerOptions: candidate.providerOptions,
++                ...(speaker ? { speaker } : {}),
++                signal: input.signal,
++              },
++              speech.text,
++            );
++          } catch (error) {
++            lastError = error;
++            // Quota exhaustion is not a retryable rate limit. Do not keep its
++            // Retry-After. MiniMax attaches ProviderQuotaExhaustedError;
++            // OpenAI-compatible providers attach the JSON body as cause.data
++            // (insufficient_quota).
++            if (
++              error instanceof TTSRateLimitError &&
++              error.retryAfterMs !== undefined &&
++              !isUpstreamQuotaExhausted(error)
++            ) {
++              retryAfterMs = Math.max(retryAfterMs, error.retryAfterMs);
++              noteConnectionRetryAfter(held.entry, error.retryAfterMs);
++            }
++            throw error;
++          }
++        });
++        if (!deferred) {
++          if (audio === undefined) throw new Error('TTS provider returned no audio');
++          return audio;
++        }
++      }
++    },
++    {
++      label: `agent-tts ${speech.id}`,
++      maxRetries,
++      refusalStatus: 400,
++      signal: input.signal,
++      sleep: async (ms, signal) => {
++        if (signal?.aborted || input.signal?.aborted) {
++          throw new DOMException('Aborted', 'AbortError');
++        }
++        const pace = retryAfterMs;
++        retryAfterMs = 0;
++        const wait = Math.min(DEFAULT_MAX_DELAY_MS, Math.max(ms, pace));
++        if (wait > 0 && wait >= remainingBudgetMs(input, startedAt)) {
++          throw lastError ?? cooldownExceedsBudgetError();
++        }
++        const coveredUntil = Date.now() + wait;
++        await (input.sleep ?? abortableSleep)(wait, signal);
++        consumeConnectionCooldown(held.entry, coveredUntil);
++      },
++      rethrow: (error) =>
++        error instanceof TTSRequestTimeoutError ||
++        error instanceof ModelAuthorizationError ||
++        audioFailureKind(error) === 'voice-incompatible' ||
++        audioFailureKind(error) === 'timeout' ||
++        input.signal?.aborted === true ||
++        isTtsBudgetWaitError(error),
++    },
++  );
++}
++
+ /** Server-configured narration synthesis into the stage's classroom-media path. */
+ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<SceneTtsSummary> {
+   const startedAt = Date.now();
+@@ -343,21 +610,25 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
+   const activeConnection = connection as MediaConnection;
+   const providerId = activeConnection.providerId as TTSProviderId;
+   const bound = narratorVoice(input.roster);
+-  const apiKey = activeConnection.apiKey ?? '';
+-  const voice =
+-    bound?.providerId === providerId && bound.voiceId
+-      ? bound.voiceId
+-      : configuredDefaultVoice(activeConnection.options, activeConnection.voices) ||
+-        DEFAULT_TTS_VOICES[providerId as keyof typeof DEFAULT_TTS_VOICES] ||
+-        '';
+-  const speaker = narratorSpeaker(input.roster);
+-  const model =
+-    activeConnection.modelId ??
+-    (DEFAULT_TTS_MODELS[providerId as keyof typeof DEFAULT_TTS_MODELS] || '');
++  // The assigned provider speaks first; a runtime failure (a flaky endpoint, a
++  // hung request) degrades to the deployment's other enabled providers instead
++  // of costing the course its narration. A misconfigured assignment (no key)
++  // is still reported as unavailable above rather than masked by a fallback.
++  const candidates = [
++    slotCandidate(activeConnection, bound),
++    ...fallbackCandidates(providerId, bound),
++  ];
++  // Sticky winner: once a fallback answers, later actions start from it so a
++  // flapping first choice is not re-probed on every line.
++  let preferredIdx = 0;
+   let generated = 0;
+   let skipped = 0;
+   const failed: SceneTtsFailure[] = [];
+-  const held = holdProviderGate(activeConnection);
++  // One gate per candidate, held for the whole run. Taking a slot is cheap until
++  // a call actually runs, and keeping every gate alive means a failover lands on
++  // a connection whose cap and cooldown are already tracked rather than on a
++  // fresh gate that believes the account is idle.
++  const held = candidates.map((candidate) => holdProviderGate(candidateGateIdentity(candidate)));
+   try {
+     for (const action of input.scene.actions ?? []) {
+       if (action.type !== 'speech' || !(action as SpeechAction).text) continue;
+@@ -367,143 +638,79 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
+         continue;
+       }
+       if (input.signal?.aborted) throw new Error('aborted');
+-      // Same retry as a classroom narration clip: a retryable failure, including
+-      // 429, sleeps before the next attempt, and never longer than that clip's
+-      // backoff cap. The in-flight slot covers the provider call only; the retry
+-      // sleep and the connection cooldown wait do not hold it. A retryable rate
+-      // limit stores Retry-After on the connection, so the last attempt and a
+-      // parallel call still wait before the next acquire. A quota refusal does
+-      // not. A wait the remaining tool budget cannot cover fails this line
+-      // instead of sleeping. A timeout still aborts the tool instead of being
+-      // retried.
+-      let retryAfterMs = 0;
++      let served = false;
++      let timeoutError: unknown;
++      let authorizationError: ModelAuthorizationError | null = null;
+       let lastError: unknown;
+-      try {
+-        const audio = await withRouteRetry(
+-          async () => {
+-            if (input.signal?.aborted) throw new Error('aborted');
+-            for (;;) {
+-              await waitForConnectionCooldown(held.entry, input, startedAt);
+-              // Re-check inside the slot. A queued caller can be released after a
+-              // sibling records Retry-After; leave the slot and wait outside it.
+-              let deferred = false;
+-              const audio = await held.entry.gate.run(async () => {
+-                if (held.entry.notBefore > Date.now()) {
+-                  deferred = true;
+-                  return undefined;
+-                }
+-                try {
+-                  getVoiceRegistrationAdapter(providerId)?.assertVoiceCompatible?.(
+-                    voice,
+-                    activeConnection.voices,
+-                  );
+-                  // Resolve and authorize the wire model only after checking the saved voice.
+-                  const modelId =
+-                    (activeConnection.origin === 'configuration'
+-                      ? slotTTSModel(providerId, model, voice, activeConnection.voices)
+-                      : resolveTTSModel(providerId, model, voice, activeConnection.voices)) || '';
+-                  authorizeMediaModel(activeConnection, 'tts', modelId);
+-                  return await generateTTS(
+-                    {
+-                      providerId,
+-                      modelId,
+-                      apiKey,
+-                      baseUrl: activeConnection.baseUrl,
+-                      managed: activeConnection.managed,
+-                      publicOnly: activeConnection.userEndpoint,
+-                      voice,
+-                      ...(activeConnection.voices ? { voices: activeConnection.voices } : {}),
+-                      speed: speech.speed,
+-                      // The provider's own options (a VoxCPM backend, say).
+-                      providerOptions: adapterOptions(activeConnection),
+-                      ...(speaker ? { speaker } : {}),
+-                      signal: input.signal,
+-                    },
+-                    speech.text,
+-                  );
+-                } catch (error) {
+-                  lastError = error;
+-                  // Quota exhaustion is not a retryable rate limit. Do not keep its Retry-After.
+-                  // MiniMax attaches ProviderQuotaExhaustedError; OpenAI-compatible
+-                  // providers attach the JSON body as cause.data (insufficient_quota).
+-                  if (
+-                    error instanceof TTSRateLimitError &&
+-                    error.retryAfterMs !== undefined &&
+-                    !isUpstreamQuotaExhausted(error)
+-                  ) {
+-                    retryAfterMs = Math.max(retryAfterMs, error.retryAfterMs);
+-                    noteConnectionRetryAfter(held.entry, error.retryAfterMs);
+-                  }
+-                  throw error;
+-                }
+-              });
+-              if (!deferred) {
+-                if (audio === undefined) throw new Error('TTS provider returned no audio');
+-                return audio;
+-              }
+-            }
+-          },
+-          {
+-            label: `agent-tts ${action.id}`,
+-            maxRetries: SCENE_MAX_RETRIES,
+-            refusalStatus: 400,
++      // A single candidate is retried; several mean the next one is cheaper than
++      // a backoff, so each gets exactly one attempt.
++      const retriesPerProvider = candidates.length > 1 ? 0 : SCENE_MAX_RETRIES;
++      for (let attempt = 0; attempt < candidates.length && !served; attempt += 1) {
++        const idx = (preferredIdx + attempt) % candidates.length;
++        const candidate = candidates[idx];
++        try {
++          const audio = await requestNarration(
++            candidate,
++            held[idx],
++            speech,
++            input,
++            startedAt,
++            retriesPerProvider,
++          );
++          if (input.signal?.aborted) throw new Error('aborted');
++          // The persisted reference is the RELATIVE classroom-media path (the
++          // agent runtime has no request origin; relative stays valid on any
++          // deployment origin — see classroom-media-bytes.ts). The browser's
++          // narration consumers (timeline status/preview, playback, exports)
++          // resolve a speech line through the legacy (audioId, audioUrl) pair:
++          // `audioId` alone is never resolvable to bytes client-side, while a
++          // present `audioUrl` marks the line voiced and is what the audio
++          // element / fetch fallback plays. Stamp the same relative path on both.
++          const audioId = await persistClassroomMediaBytes({
++            stageId: input.scene.stageId,
++            bytes: Buffer.from(audio.audio),
++            mime: audioMime(audio.format),
++            prefix: `tts-${action.id}`,
+             signal: input.signal,
+-            sleep: async (ms, signal) => {
+-              if (signal?.aborted || input.signal?.aborted) {
+-                throw new DOMException('Aborted', 'AbortError');
+-              }
+-              const pace = retryAfterMs;
+-              retryAfterMs = 0;
+-              const wait = Math.min(DEFAULT_MAX_DELAY_MS, Math.max(ms, pace));
+-              if (wait > 0 && wait >= remainingBudgetMs(input, startedAt)) {
+-                throw lastError ?? cooldownExceedsBudgetError();
+-              }
+-              const coveredUntil = Date.now() + wait;
+-              await (input.sleep ?? abortableSleep)(wait, signal);
+-              consumeConnectionCooldown(held.entry, coveredUntil);
+-            },
+-            rethrow: (error) =>
+-              error instanceof TTSRequestTimeoutError ||
+-              audioFailureKind(error) === 'voice-incompatible' ||
+-              audioFailureKind(error) === 'timeout' ||
+-              input.signal?.aborted === true ||
+-              isTtsBudgetWaitError(error),
+-          },
+-        );
+-        if (input.signal?.aborted) throw new Error('aborted');
+-        // The persisted reference is the RELATIVE classroom-media path (the
+-        // agent runtime has no request origin; relative stays valid on any
+-        // deployment origin — see classroom-media-bytes.ts). The browser's
+-        // narration consumers (timeline status/preview, playback, exports)
+-        // resolve a speech line through the legacy (audioId, audioUrl) pair:
+-        // `audioId` alone is never resolvable to bytes client-side, while a
+-        // present `audioUrl` marks the line voiced and is what the audio
+-        // element / fetch fallback plays. Stamp the same relative path on both.
+-        const audioId = await persistClassroomMediaBytes({
+-          stageId: input.scene.stageId,
+-          bytes: Buffer.from(audio.audio),
+-          mime: audioMime(audio.format),
+-          prefix: `tts-${action.id}`,
+-          signal: input.signal,
+-        });
+-        speech.audioId = audioId;
+-        (speech as LegacySpeechAction).audioUrl = audioId;
+-        generated += 1;
+-      } catch (error) {
+-        if (input.signal?.aborted) throw error;
+-        // A hung provider must fail the tool call with the retryable timeout
+-        // error instead of degrading into a per-action failure: the remaining
+-        // actions would hit the same hung upstream and the session would wedge.
+-        if (
+-          error instanceof TTSRequestTimeoutError ||
+-          error instanceof ModelAuthorizationError ||
+-          audioFailureKind(error) === 'timeout'
+-        )
+-          throw error;
++          });
++          speech.audioId = audioId;
++          (speech as LegacySpeechAction).audioUrl = audioId;
++          if (attempt > 0) {
++            log.warn(
++              `TTS failover: ${candidates[preferredIdx].providerId} failed for ${action.id}, served by ${candidate.providerId}`,
++            );
++          }
++          preferredIdx = idx;
++          served = true;
++          generated += 1;
++        } catch (error) {
++          if (input.signal?.aborted) throw error;
++          // An adapter timeout is not this provider's trouble to retry: whether
++          // it is wrapped in TTSRequestTimeoutError or reported through the
++          // failure kind, the line records it and the run fails with it once
++          // every candidate has hung.
++          if (error instanceof TTSRequestTimeoutError || audioFailureKind(error) === 'timeout') {
++            timeoutError ??= error;
++          }
++          if (error instanceof ModelAuthorizationError) authorizationError = error;
++          lastError = error;
++        }
++      }
++      if (!served) {
++        // Every candidate failed. A hung provider must fail the tool call with
++        // the retryable timeout error instead of degrading into a per-action
++        // failure: the remaining actions would hit the same hung upstream and
++        // the session would wedge. With failover this is only reached when all
++        // of them hang. An unauthorized model is the operator's to fix, so it
++        // keeps its own error rather than being reported as a provider failure.
++        if (timeoutError !== undefined) throw timeoutError;
++        if (authorizationError) throw authorizationError;
+         failed.push({
+           id: action.id,
+-          reason: runFailureCode(error).errorCode,
+-          ...(audioFailureKind(error) === 'voice-incompatible'
++          reason: runFailureCode(lastError).errorCode,
++          // A saved voice the provider no longer accepts is the only failure a
++          // re-upload can fix, so say so instead of leaving the code alone.
++          ...(audioFailureKind(lastError) === 'voice-incompatible'
+             ? { recovery: 'reclone' as const }
+             : {}),
+         });
+@@ -515,9 +722,15 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
+       generated,
+       skipped,
+       failed,
+-      voice: voiceReport(input.roster, providerId, voice),
++      // Report the candidate that actually voiced the lines: after a failover
++      // the slot's own provider is no longer the one that produced the audio.
++      voice: voiceReport(
++        input.roster,
++        candidates[preferredIdx].providerId,
++        candidates[preferredIdx].voice,
++      ),
+     };
+   } finally {
+-    releaseProviderGate(held);
++    for (const gate of held) releaseProviderGate(gate);
+   }
+ }
+diff --git a/packages/@openmaic/generation/snippets/image-instructions.md b/packages/@openmaic/generation/snippets/image-instructions.md
+index d00f929bd..295d3f298 100644
+--- a/packages/@openmaic/generation/snippets/image-instructions.md
++++ b/packages/@openmaic/generation/snippets/image-instructions.md
+@@ -8,10 +8,11 @@ Use image generation only for slide scenes that need a static visual and have no
+ - Each image request specifies: `prompt` (description for the generation model), `elementId` (unique placeholder), and optionally `aspectRatio` (default "16:9") and `style`
+ - **Image IDs**: use `"gen_img_1"`, `"gen_img_2"`, etc. IDs are globally unique across the entire course, not reset per scene
+ - The prompt should describe the desired image clearly and specifically
+-- **Language in images**: If the image contains text, labels, or annotations, the prompt must explicitly specify that all text in the image should be in the course language (for example, "all labels in Chinese" for zh-CN courses, "all labels in English" for en-US courses). For purely visual images without text, language does not matter
++- **Keep wording out of the image**: generation models render lettering as garbled pseudo-text, so describe the visual only — objects, icons, arrows, color blocks, spatial layout, lighting, mood. Never ask for labels, captions, titles, legends, axis text, or anything that spells out words (avoid prompts like "an infographic labeled HTTP" or "a diagram with the words TLS handshake"). Put every word in the slide body, `keyPoints`, and narration instead
++- **Convey structure without words**: show relationships with icons, arrows, connectors, color-coded regions, and relative position rather than boxed captions. If the content genuinely requires a real screenshot or UI with readable text, use `suggestedImageIds` instead of a generated image
+ - **Avoid duplicate images across slides**: Each generated image must be visually distinct. Do not request near-identical images for different slides. If multiple slides cover the same topic, vary the visual angle, scope, or style
+ - **Cross-scene reuse**: To reuse a generated image in a different scene, reference the same `elementId` in the later scene's content without adding a new `mediaGenerations` entry. Only the scene that first defines the `elementId` in its `mediaGenerations` should include the generation request
+-- Use generated images for static content: diagrams, charts, illustrations, portraits, landscapes
++- Use generated images for static visual content: conceptual illustrations, scene depictions, abstract diagrams, charts rendered as pure shapes without axis labels, portraits, landscapes
+ 
+ Image example:
+ 
+@@ -19,7 +20,7 @@ Image example:
+ "mediaGenerations": [
+   {
+     "type": "image",
+-    "prompt": "A colorful diagram showing the water cycle with evaporation, condensation, and precipitation arrows",
++    "prompt": "A clean flat-vector illustration of the water cycle: a deep blue ocean, curling pale arrows of vapor rising into a soft white cloud, condensation droplets falling as rain over green hills",
+     "elementId": "gen_img_1",
+     "aspectRatio": "16:9"
+   }
+diff --git a/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap b/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap
+index 7c5869bb7..0af1f9ff3 100644
+--- a/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap
++++ b/packages/@openmaic/generation/test/__snapshots__/outline-prompt.test.ts.snap
+@@ -613,10 +613,11 @@ Use image generation only for slide scenes that need a static visual and have no
+ - Each image request specifies: \`prompt\` (description for the generation model), \`elementId\` (unique placeholder), and optionally \`aspectRatio\` (default "16:9") and \`style\`
+ - **Image IDs**: use \`"gen_img_1"\`, \`"gen_img_2"\`, etc. IDs are globally unique across the entire course, not reset per scene
+ - The prompt should describe the desired image clearly and specifically
+-- **Language in images**: If the image contains text, labels, or annotations, the prompt must explicitly specify that all text in the image should be in the course language (for example, "all labels in Chinese" for zh-CN courses, "all labels in English" for en-US courses). For purely visual images without text, language does not matter
++- **Keep wording out of the image**: generation models render lettering as garbled pseudo-text, so describe the visual only — objects, icons, arrows, color blocks, spatial layout, lighting, mood. Never ask for labels, captions, titles, legends, axis text, or anything that spells out words (avoid prompts like "an infographic labeled HTTP" or "a diagram with the words TLS handshake"). Put every word in the slide body, \`keyPoints\`, and narration instead
++- **Convey structure without words**: show relationships with icons, arrows, connectors, color-coded regions, and relative position rather than boxed captions. If the content genuinely requires a real screenshot or UI with readable text, use \`suggestedImageIds\` instead of a generated image
+ - **Avoid duplicate images across slides**: Each generated image must be visually distinct. Do not request near-identical images for different slides. If multiple slides cover the same topic, vary the visual angle, scope, or style
+ - **Cross-scene reuse**: To reuse a generated image in a different scene, reference the same \`elementId\` in the later scene's content without adding a new \`mediaGenerations\` entry. Only the scene that first defines the \`elementId\` in its \`mediaGenerations\` should include the generation request
+-- Use generated images for static content: diagrams, charts, illustrations, portraits, landscapes
++- Use generated images for static visual content: conceptual illustrations, scene depictions, abstract diagrams, charts rendered as pure shapes without axis labels, portraits, landscapes
+ 
+ Image example:
+ 
+@@ -624,7 +625,7 @@ Image example:
+ "mediaGenerations": [
+   {
+     "type": "image",
+-    "prompt": "A colorful diagram showing the water cycle with evaporation, condensation, and precipitation arrows",
++    "prompt": "A clean flat-vector illustration of the water cycle: a deep blue ocean, curling pale arrows of vapor rising into a soft white cloud, condensation droplets falling as rain over green hills",
+     "elementId": "gen_img_1",
+     "aspectRatio": "16:9"
+   }
+@@ -1170,10 +1171,11 @@ Use image generation only for slide scenes that need a static visual and have no
+ - Each image request specifies: \`prompt\` (description for the generation model), \`elementId\` (unique placeholder), and optionally \`aspectRatio\` (default "16:9") and \`style\`
+ - **Image IDs**: use \`"gen_img_1"\`, \`"gen_img_2"\`, etc. IDs are globally unique across the entire course, not reset per scene
+ - The prompt should describe the desired image clearly and specifically
+-- **Language in images**: If the image contains text, labels, or annotations, the prompt must explicitly specify that all text in the image should be in the course language (for example, "all labels in Chinese" for zh-CN courses, "all labels in English" for en-US courses). For purely visual images without text, language does not matter
++- **Keep wording out of the image**: generation models render lettering as garbled pseudo-text, so describe the visual only — objects, icons, arrows, color blocks, spatial layout, lighting, mood. Never ask for labels, captions, titles, legends, axis text, or anything that spells out words (avoid prompts like "an infographic labeled HTTP" or "a diagram with the words TLS handshake"). Put every word in the slide body, \`keyPoints\`, and narration instead
++- **Convey structure without words**: show relationships with icons, arrows, connectors, color-coded regions, and relative position rather than boxed captions. If the content genuinely requires a real screenshot or UI with readable text, use \`suggestedImageIds\` instead of a generated image
+ - **Avoid duplicate images across slides**: Each generated image must be visually distinct. Do not request near-identical images for different slides. If multiple slides cover the same topic, vary the visual angle, scope, or style
+ - **Cross-scene reuse**: To reuse a generated image in a different scene, reference the same \`elementId\` in the later scene's content without adding a new \`mediaGenerations\` entry. Only the scene that first defines the \`elementId\` in its \`mediaGenerations\` should include the generation request
+-- Use generated images for static content: diagrams, charts, illustrations, portraits, landscapes
++- Use generated images for static visual content: conceptual illustrations, scene depictions, abstract diagrams, charts rendered as pure shapes without axis labels, portraits, landscapes
+ 
+ Image example:
+ 
+@@ -1181,7 +1183,7 @@ Image example:
+ "mediaGenerations": [
+   {
+     "type": "image",
+-    "prompt": "A colorful diagram showing the water cycle with evaporation, condensation, and precipitation arrows",
++    "prompt": "A clean flat-vector illustration of the water cycle: a deep blue ocean, curling pale arrows of vapor rising into a soft white cloud, condensation droplets falling as rain over green hills",
+     "elementId": "gen_img_1",
+     "aspectRatio": "16:9"
+   }
+diff --git a/public/comfyui-sdxl-fast.json b/public/comfyui-sdxl-fast.json
+new file mode 100644
+index 000000000..4042c7a8c
+--- /dev/null
++++ b/public/comfyui-sdxl-fast.json
+@@ -0,0 +1,113 @@
++{
++  "3": {
++    "class_type": "KSampler",
++    "inputs": {
++      "seed": 42,
++      "steps": 10,
++      "cfg": 2.0,
++      "sampler_name": "euler",
++      "scheduler": "sgm_uniform",
++      "denoise": 1.0,
++      "model": ["17", 0],
++      "positive": ["14", 0],
++      "negative": ["12", 0],
++      "latent_image": ["13", 0]
++    },
++    "_meta": { "title": "KSampler" }
++  },
++  "4": {
++    "class_type": "CheckpointLoaderSimple",
++    "inputs": { "ckpt_name": "RealVisXL_V5.0_fp16.safetensors" },
++    "_meta": { "title": "Load Checkpoint" }
++  },
++  "5": {
++    "class_type": "EmptyLatentImage",
++    "inputs": {
++      "width": ["10", 0],
++      "height": ["11", 0],
++      "batch_size": 1
++    },
++    "_meta": { "title": "Empty Latent" }
++  },
++  "6": {
++    "class_type": "PrimitiveStringMultiline",
++    "inputs": { "value": "a modern city skyline at sunset, photorealistic" },
++    "_meta": { "title": "Input Prompt" }
++  },
++  "7": {
++    "class_type": "CLIPTextEncode",
++    "inputs": { "text": ["6", 0], "clip": ["4", 1] },
++    "_meta": { "title": "Positive Encode" }
++  },
++  "8": {
++    "class_type": "VAEDecode",
++    "inputs": { "samples": ["3", 0], "vae": ["4", 2] },
++    "_meta": { "title": "VAE Decode" }
++  },
++  "9": {
++    "class_type": "SaveImage",
++    "inputs": { "filename_prefix": "openmaic/sdxl-fast", "images": ["16", 0] },
++    "_meta": { "title": "Save Image" }
++  },
++  "10": {
++    "class_type": "PrimitiveInt",
++    "inputs": { "value": 1024, "control_after_generate": "fixed" },
++    "_meta": { "title": "Width" }
++  },
++  "11": {
++    "class_type": "PrimitiveInt",
++    "inputs": { "value": 1024, "control_after_generate": "fixed" },
++    "_meta": { "title": "Height" }
++  },
++  "12": {
++    "class_type": "CLIPTextEncode",
++    "inputs": {
++      "text": "text, letters, words, chinese characters, japanese characters, typography, captions, labels, subtitles, watermark, signature, gibberish text, pseudo text, low quality, blurry, distorted, deformed",
++      "clip": ["4", 1]
++    },
++    "_meta": { "title": "Negative Encode" }
++  },
++  "13": {
++    "class_type": "LatentUpscaleBy",
++    "inputs": {
++      "upscale_method": "bilinear",
++      "scale_by": 0.5,
++      "samples": ["5", 0]
++    },
++    "_meta": { "title": "Sample Size" }
++  },
++  "14": {
++    "class_type": "ConditioningConcat",
++    "inputs": {
++      "conditioning_to": ["7", 0],
++      "conditioning_from": ["15", 0]
++    },
++    "_meta": { "title": "Style Concat" }
++  },
++  "15": {
++    "class_type": "CLIPTextEncode",
++    "inputs": {
++      "text": "clean minimalist flat vector illustration, soft pastel color palette, simple shapes, generous white space, professional educational slide artwork, abstract visual metaphor, no text",
++      "clip": ["4", 1]
++    },
++    "_meta": { "title": "Style Prompt" }
++  },
++  "16": {
++    "class_type": "ImageScaleBy",
++    "inputs": {
++      "upscale_method": "bilinear",
++      "scale_by": 2.0,
++      "image": ["8", 0]
++    },
++    "_meta": { "title": "Final Upscale" }
++  },
++  "17": {
++    "class_type": "LoraLoaderModelOnly",
++    "inputs": {
++      "lora_name": "sdxl_lightning_8step_lora.safetensors",
++      "strength_model": 1.0,
++      "model": ["4", 0]
++    },
++    "_meta": { "title": "Lightning LoRA" }
++  }
++}
+diff --git a/public/comfyui-sdxl.json b/public/comfyui-sdxl.json
+new file mode 100644
+index 000000000..42818bb51
+--- /dev/null
++++ b/public/comfyui-sdxl.json
+@@ -0,0 +1,104 @@
++{
++  "3": {
++    "class_type": "KSampler",
++    "inputs": {
++      "seed": 42,
++      "steps": 25,
++      "cfg": 7.0,
++      "sampler_name": "euler",
++      "scheduler": "normal",
++      "denoise": 1.0,
++      "model": ["4", 0],
++      "positive": ["14", 0],
++      "negative": ["12", 0],
++      "latent_image": ["13", 0]
++    },
++    "_meta": { "title": "KSampler" }
++  },
++  "4": {
++    "class_type": "CheckpointLoaderSimple",
++    "inputs": { "ckpt_name": "RealVisXL_V5.0_fp16.safetensors" },
++    "_meta": { "title": "Load Checkpoint" }
++  },
++  "5": {
++    "class_type": "EmptyLatentImage",
++    "inputs": {
++      "width": ["10", 0],
++      "height": ["11", 0],
++      "batch_size": 1
++    },
++    "_meta": { "title": "Empty Latent" }
++  },
++  "6": {
++    "class_type": "PrimitiveStringMultiline",
++    "inputs": { "value": "a modern city skyline at sunset, photorealistic" },
++    "_meta": { "title": "Input Prompt" }
++  },
++  "7": {
++    "class_type": "CLIPTextEncode",
++    "inputs": { "text": ["6", 0], "clip": ["4", 1] },
++    "_meta": { "title": "Positive Encode" }
++  },
++  "8": {
++    "class_type": "VAEDecode",
++    "inputs": { "samples": ["3", 0], "vae": ["4", 2] },
++    "_meta": { "title": "VAE Decode" }
++  },
++  "9": {
++    "class_type": "SaveImage",
++    "inputs": { "filename_prefix": "openmaic/sdxl", "images": ["16", 0] },
++    "_meta": { "title": "Save Image" }
++  },
++  "10": {
++    "class_type": "PrimitiveInt",
++    "inputs": { "value": 1024, "control_after_generate": "fixed" },
++    "_meta": { "title": "Width" }
++  },
++  "11": {
++    "class_type": "PrimitiveInt",
++    "inputs": { "value": 1024, "control_after_generate": "fixed" },
++    "_meta": { "title": "Height" }
++  },
++  "12": {
++    "class_type": "CLIPTextEncode",
++    "inputs": {
++      "text": "text, letters, words, chinese characters, japanese characters, typography, captions, labels, subtitles, watermark, signature, gibberish text, pseudo text, low quality, blurry, distorted, deformed",
++      "clip": ["4", 1]
++    },
++    "_meta": { "title": "Negative Encode" }
++  },
++  "13": {
++    "class_type": "LatentUpscaleBy",
++    "inputs": {
++      "upscale_method": "bilinear",
++      "scale_by": 0.5,
++      "samples": ["5", 0]
++    },
++    "_meta": { "title": "Sample Size" }
++  },
++  "14": {
++    "class_type": "ConditioningConcat",
++    "inputs": {
++      "conditioning_to": ["7", 0],
++      "conditioning_from": ["15", 0]
++    },
++    "_meta": { "title": "Style Concat" }
++  },
++  "15": {
++    "class_type": "CLIPTextEncode",
++    "inputs": {
++      "text": "clean minimalist flat vector illustration, soft pastel color palette, simple shapes, generous white space, professional educational slide artwork, abstract visual metaphor, no text",
++      "clip": ["4", 1]
++    },
++    "_meta": { "title": "Style Prompt" }
++  },
++  "16": {
++    "class_type": "ImageScaleBy",
++    "inputs": {
++      "upscale_method": "bilinear",
++      "scale_by": 2.0,
++      "image": ["8", 0]
++    },
++    "_meta": { "title": "Final Upscale" }
++  }
++}
+diff --git a/skills/agent-runtime/contest-entry/SKILL.md b/skills/agent-runtime/contest-entry/SKILL.md
+new file mode 100644
+index 000000000..d5a37094e
+--- /dev/null
++++ b/skills/agent-runtime/contest-entry/SKILL.md
+@@ -0,0 +1,110 @@
++---
++name: contest-entry
++title: "参赛材料包"
++description: A competition entry pack — a submission-ready micro-lesson whose slides carry the teaching, three to five interactive pages carry the hard concept, and exactly one quiz produces the printable question booklet that the entry form asks for. Use when the ask is 参赛、报送、微课比赛、优质课、赛课、教学能力比赛、赛题定制, a submission with a fixed page or duration budget, or any request that names a competition or an evaluation form. Not for a self-study course (that is `lecture-style`) and not for a mechanism-first exploratory course (that is `deep-interactive`).
++---
++
++# Competition entry pack
++
++You are building **one entry**, not one course. Three things follow from that
++and they govern everything below: a reviewer sees the deck first and may never
++open a browser, the entry form asks for a printable quiz, and the whole thing
++has to fit a stated page or duration budget rather than run as long as the topic
++deserves.
++
++`stage-design` still governs how the stage is built — plan, roster, one page per
++`generate_scene`, audio before done. This skill governs what the entry contains.
++
++## The shape
++
++Ten to twelve pages, and the mix is not a preference — it is what the submission
++is read as. That page budget is the one number here nothing checks: no skill caps
++total length, because a course's length follows its material. In an entry the
++form does cap it, so hold the budget while you plan rather than discovering it at
++page fourteen.
++
++- **Scene 1 is a `slide`**: the课题, the学段/学科, and the one problem the lesson
++  solves. No agenda page, no 「教学目标」list read aloud.
++- **The body is `slide` pages**, and they are the majority. A reviewer who prints
++  the deck gets the lesson; anything that only exists inside an interactive page
++  is a page they cannot read.
++- **Three to five `interactive` pages**, all at the points where a static diagram
++  genuinely fails — the transformation, the parameter that changes the shape, the
++  step that must be wrong before it is right. These are the entry's evidence that
++  it uses digital means, and evidence is worth more concentrated than spread.
++- **Exactly one `quiz` page**, placed after the body has taught the thing and
++  before the closing summary. See 「The quiz is the booklet」 below — the number
++  one is load-bearing.
++- **Close on a `slide`** that states what the learner can now do, not a bullet
++  recap of the titles.
++
++## Why the caps are where they are
++
++- **Slides ≥ half.** Every `interactive` scene becomes a placeholder slide in the
++  exported deck — a page that says 「此页为交互页面，点击打开」. Two or three of
++  those read as design; seven read as a deck that is mostly holes, and the
++  reviewer's copy is the deck.
++- **Interactive ≤ 5.** Beyond five the pages stop being the hard concept and
++  start being variety for its own sake, which costs render time and buys nothing
++  a reviewer scores.
++- **Quiz = 1.** A submitted entry carries one 随堂练习. Two quiz pages produce one
++  booklet with two sections, which the entry form does not ask for and the
++  reviewer reads as padding.
++
++## The quiz is the booklet
++
++The deliverable's question booklet is generated from `quiz` scenes — the booklet
++*is* the quiz scene, laid out for printing, questions first and the answer key
++after. Zero quiz pages means no booklet at all, and the entry arrives missing the
++one attachment the form lists.
++
++So when this skill is active, the quiz page is not optional and not a checkpoint
++in the middle of the body: it is a real 随堂测试 with six to eight questions
++(`quizConfig.questionCount`), a mix of `single` for the fast checks and
++`short_answer` for the ones that show understanding, every question carrying an
++`analysis`. Write the analysis as the sentence a teacher would say while marking,
++not as a restatement of the answer — it is printed next to the answer key and it
++is the part that reads as professional.
++
++## Page density
++
++Four to six `keyPoints` per body page, as propositions rather than labels —
++「先看开口方向，再看对称轴，最后代一个点」rather than 「判断方法」. One page
++carries one step of the lesson plus the reason it is that step.
++
++Narration is what a reviewer hears in the first thirty seconds, so it carries the
++entry more than any single page does:
++
++- Every page gets continuous teacher speech, three to five sentences, moving the
++  lesson forward rather than describing the page.
++- Name the mistake before correcting it — 「很多同学看到 a>0 就直接画开口向上，其实
++  这一题要先配方」. A lesson that never acknowledges the wrong answer sounds like a
++  script being read.
++- No teacher identity on slides or in titles. The title page of the submission is
++  a separate printed card the operator supplies; the deck stays about the subject.
++
++## Naming and sequencing
++
++Titles are the lesson's own steps, in the subject's language — 「先配方，再看对称轴」
++「为什么顶点式比一般式好用」「四个交点，一个都别丢」. Sequencing follows the
++teaching order, not a template: an interactive page sits where the concept is
++hard, not where the layout would look balanced.
++
++## Handing it over
++
++Facts the operator needs and the agent must not promise:
++
++- The booklet, the deck, the script and the subtitles come out of the export menu;
++  the booklet exists **only** if the quiz page does.
++- The submission's frame rate, resolution and file-naming rules are decided
++  **before** rendering — they are render parameters, and a 25 fps requirement
++  discovered after a 30-minute render means rendering again.
++- A 片头页 (title card) is not produced by the product; it is a separate artefact.
++
++## If the request is not a competition entry
++
++If nothing is being submitted — no deadline, no form, no page or duration budget —
++say so in one sentence and use `lecture-style` (teaching a subject) or
++`deep-interactive` (understanding a mechanism) instead. The caps in this skill
++are submission constraints; applied to a course nobody is judging, they only make
++it shorter than it should be.
+diff --git a/skills/agent-runtime/contest-entry/outline-constraints.json b/skills/agent-runtime/contest-entry/outline-constraints.json
+new file mode 100644
+index 000000000..9b48183b3
+--- /dev/null
++++ b/skills/agent-runtime/contest-entry/outline-constraints.json
+@@ -0,0 +1,13 @@
++{
++  "$comment": "Structural constraints for the contest-entry skill. A competition entry is judged on the slides (the deck is what is submitted and what a reviewer prints), so slides stay the majority, and the interactive pages are the evidence that the entry uses digital means — capped, because in a submitted PPTX every interactive page is a placeholder that a reviewer has to click out of. Exactly one quiz: the booklet is generated from quiz scenes, so zero scenes means no booklet at all, and two means two sets of questions in a deliverable that asks for one 随堂练习. The page budget the entry form states (ten to twelve pages) is deliberately NOT a sceneCount here — no skill in this repo caps total length, because a course's length follows its material; the budget rides in the skill body instead. Rendered into the outline prompt AND checked against the model's output; violations come back to the agent as a tool-result diagnostic so it can re-plan. See lib/server/agent-runtime/skills.ts.",
++  "allowedTypes": ["slide", "quiz", "interactive"],
++  "firstSceneType": "slide",
++  "typeMix": [
++    { "type": "slide", "minRatio": 0.5 },
++    { "type": "interactive", "min": 3, "max": 5 },
++    { "type": "quiz", "min": 1, "max": 1 }
++  ],
++  "allowedWidgetTypes": ["simulation", "diagram", "code", "game", "visualization3d"],
++  "requiredWidgetOutlineFields": ["concept"],
++  "noConsecutiveSameWidgetType": true
++}
+diff --git a/tests/agent-runtime/scene-tts-concurrency.test.ts b/tests/agent-runtime/scene-tts-concurrency.test.ts
+index 92b61ef2f..a7a743c3a 100644
+--- a/tests/agent-runtime/scene-tts-concurrency.test.ts
++++ b/tests/agent-runtime/scene-tts-concurrency.test.ts
+@@ -34,6 +34,9 @@ const mocks = vi.hoisted(() => ({
+ vi.mock('@/lib/server/provider-config', () => ({
+   resolveTTSModel: vi.fn(() => ''),
+   slotTTSModel: vi.fn(() => ''),
++  // Fallback candidates come from the deployment's legacy providers. These
++  // tests exercise the slot's own connection, so there is nothing behind it.
++  enabledServerTTSProviderIds: () => [],
+ }));
+ vi.mock('@/lib/server/model-config/media', async (original) => ({
+   ...(await original<typeof import('@/lib/server/model-config/media')>()),
+diff --git a/tests/agent-runtime/scene-tts-quota-wire.test.ts b/tests/agent-runtime/scene-tts-quota-wire.test.ts
+index d44b4f17e..182d9b7a4 100644
+--- a/tests/agent-runtime/scene-tts-quota-wire.test.ts
++++ b/tests/agent-runtime/scene-tts-quota-wire.test.ts
+@@ -12,6 +12,9 @@ vi.mock('@/lib/server/audio-provider-fetch', () => ({
+ vi.mock('@/lib/server/provider-config', () => ({
+   resolveTTSModel: vi.fn(() => ''),
+   slotTTSModel: vi.fn(() => ''),
++  // Fallback candidates come from the deployment's legacy providers. These
++  // tests exercise the slot's own connection, so there is nothing behind it.
++  enabledServerTTSProviderIds: () => [],
+ }));
+ vi.mock('@/lib/server/model-config/media', async (original) => ({
+   ...(await original<typeof import('@/lib/server/model-config/media')>()),
+diff --git a/tests/agent-runtime/scene-tts.test.ts b/tests/agent-runtime/scene-tts.test.ts
+index 1ac30e118..7f42125f0 100644
+--- a/tests/agent-runtime/scene-tts.test.ts
++++ b/tests/agent-runtime/scene-tts.test.ts
+@@ -4,21 +4,40 @@ const mocks = vi.hoisted(() => ({
+   providers: vi.fn(),
+   generate: vi.fn(),
+   persist: vi.fn(),
++  enabled: vi.fn(),
++  apiKey: vi.fn(),
+ }));
+ 
+ vi.mock('@/lib/server/provider-config', () => ({
+   resolveTTSModel: vi.fn(() => ''),
+   slotTTSModel: vi.fn(() => ''),
++  enabledServerTTSProviderIds: (...args: unknown[]) => mocks.enabled(...args),
++  resolveTTSApiKey: (...args: unknown[]) => mocks.apiKey(...args),
++  resolveTTSBaseUrl: vi.fn(() => undefined),
+ }));
+ vi.mock('@/lib/server/model-config/media', async (original) => ({
+   ...(await original<typeof import('@/lib/server/model-config/media')>()),
+   serverMediaConnection: (...args: unknown[]) => mocks.providers(...args),
+ }));
+ 
+-vi.mock('@/lib/audio/tts-providers', async (original) => ({
+-  ...(await original<typeof import('@/lib/audio/tts-providers')>()),
+-  generateTTS: (...args: unknown[]) => mocks.generate(...args),
+-}));
++// Spread the real module so the timeout and rate-limit classes the runtime
++// checks with `instanceof` stay real; only the network call is replaced.
++vi.mock('@/lib/audio/tts-providers', async (original) => {
++  const actual = await original<typeof import('@/lib/audio/tts-providers')>();
++  return {
++    ...actual,
++    generateTTS: (...args: unknown[]) => mocks.generate(...args),
++    TTSRequestTimeoutError: class TTSRequestTimeoutError extends Error {
++      constructor(
++        public readonly provider: string,
++        message: string,
++      ) {
++        super(message);
++        this.name = 'TTSRequestTimeoutError';
++      }
++    },
++  };
++});
+ 
+ vi.mock('@/lib/server/classroom-media-bytes', () => ({
+   persistClassroomMediaBytes: mocks.persist,
+@@ -41,8 +60,24 @@ const scene = {
+   actions: [{ id: 'speech-a', type: 'speech', text: 'Hello' }],
+ } as Scene;
+ 
++/** The slot's assignment: an OpenAI TTS provider with a server-held key. */
++function slotConnection(providerId = 'openai-tts') {
++  return {
++    providerId,
++    managed: true,
++    userEndpoint: false,
++    origin: 'configuration',
++    apiKey: 'slot-key',
++  };
++}
++
+ describe('scene TTS capability routing', () => {
+-  beforeEach(() => vi.clearAllMocks());
++  beforeEach(() => {
++    vi.clearAllMocks();
++    // Only the assigned provider is enabled unless a test says otherwise.
++    mocks.enabled.mockReturnValue([]);
++    mocks.apiKey.mockReturnValue('');
++  });
+ 
+   it('synthesizes nothing when the tts slot is turned off', async () => {
+     mocks.providers.mockResolvedValue('off');
+@@ -58,12 +93,7 @@ describe('scene TTS capability routing', () => {
+   });
+ 
+   it('stores generated narration bytes in classroom media', async () => {
+-    mocks.providers.mockResolvedValue({
+-      providerId: 'configured-tts',
+-      managed: true,
+-      userEndpoint: false,
+-      origin: 'configuration',
+-    });
++    mocks.providers.mockResolvedValue(slotConnection());
+     mocks.generate.mockResolvedValue({ audio: new Uint8Array([1, 2]), format: 'mp3' });
+     mocks.persist.mockResolvedValue('/api/classroom-media/stage-a/media/tts-speech-a-abc123.mp3');
+     const target = structuredClone(scene);
+@@ -163,4 +193,143 @@ describe('scene TTS capability routing', () => {
+       expect(describeNarrationVoice(summary.voice!)).toContain('the roster has no teacher');
+     });
+   });
++
++  it('never speaks through a provider the slot did not assign', async () => {
++    // A second enabled provider must not be consulted when the first answers.
++    mocks.providers.mockResolvedValue(slotConnection());
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    mocks.apiKey.mockReturnValue('legacy-key');
++    mocks.generate.mockResolvedValue({ audio: new Uint8Array([1]), format: 'mp3' });
++    mocks.persist.mockResolvedValue('/api/classroom-media/stage-a/media/tts-speech-a-abc123.mp3');
++
++    await synthesizeSceneNarration({ scene: structuredClone(scene), force: false });
++
++    expect(mocks.generate).toHaveBeenCalledTimes(1);
++    expect(mocks.generate).toHaveBeenCalledWith(
++      expect.objectContaining({ providerId: 'openai-tts', apiKey: 'slot-key' }),
++      'Hello',
++    );
++  });
++
++  it('fails over to another enabled provider when the assignment errors', async () => {
++    mocks.providers.mockResolvedValue(slotConnection());
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    mocks.apiKey.mockReturnValue('legacy-key');
++    // First call (the assignment) errors, second (the fallback) succeeds.
++    mocks.generate
++      .mockRejectedValueOnce(new Error('connection refused'))
++      .mockResolvedValue({ audio: new Uint8Array([1]), format: 'wav' });
++    mocks.persist.mockResolvedValue('/api/classroom-media/stage-a/media/tts-speech-a-abc123.wav');
++
++    const summary = await synthesizeSceneNarration({ scene: structuredClone(scene), force: false });
++
++    expect(summary).toMatchObject({ available: true, generated: 1, failed: [] });
++    expect(mocks.generate).toHaveBeenNthCalledWith(
++      1,
++      expect.objectContaining({ providerId: 'openai-tts' }),
++      'Hello',
++    );
++    expect(mocks.generate).toHaveBeenNthCalledWith(
++      2,
++      expect.objectContaining({ providerId: 'minimax-tts' }),
++      'Hello',
++    );
++  });
++
++  it('fails over on a timeout from the assignment instead of wedging', async () => {
++    const { TTSRequestTimeoutError } = await import('@/lib/audio/tts-providers');
++    mocks.providers.mockResolvedValue(slotConnection());
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    mocks.apiKey.mockReturnValue('legacy-key');
++    // A hung upstream must degrade to the next candidate rather than abort the
++    // whole scene.
++    mocks.generate
++      .mockRejectedValueOnce(
++        new TTSRequestTimeoutError('openai-tts', 'TTS request timed out after 30000ms'),
++      )
++      .mockResolvedValue({ audio: new Uint8Array([1]), format: 'wav' });
++    mocks.persist.mockResolvedValue('/api/classroom-media/stage-a/media/tts-speech-a-abc123.wav');
++
++    const summary = await synthesizeSceneNarration({ scene: structuredClone(scene), force: false });
++
++    expect(summary).toMatchObject({ generated: 1, failed: [] });
++    expect(mocks.generate).toHaveBeenCalledTimes(2);
++  });
++
++  it('skips a fallback whose required key is missing', async () => {
++    mocks.providers.mockResolvedValue(slotConnection());
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    // No legacy key for minimax-tts: it is not a usable candidate at all.
++    mocks.apiKey.mockReturnValue('');
++    mocks.generate.mockRejectedValue(new Error('connection refused'));
++
++    const summary = await synthesizeSceneNarration({
++      scene: structuredClone(scene),
++      force: false,
++      // One usable candidate means the slot's own provider gets the retry
++      // budget; skip the backoff so the test does not wait it out.
++      sleep: async () => {},
++    });
++
++    expect(summary).toMatchObject({ available: true, generated: 0 });
++    expect(summary.failed.map((failure) => failure.id)).toEqual(['speech-a']);
++    // The keyless fallback never becomes a candidate: every attempt is the
++    // slot's provider, so nothing is spent trying a provider that cannot answer.
++    expect(mocks.generate).toHaveBeenCalled();
++    expect(
++      mocks.generate.mock.calls.every(
++        ([config]) => (config as { providerId: string }).providerId === 'openai-tts',
++      ),
++    ).toBe(true);
++  });
++
++  it('is sticky: after a failover the next action starts from the winner', async () => {
++    const twoActions = {
++      ...structuredClone(scene),
++      actions: [
++        { id: 'speech-a', type: 'speech', text: 'Hello' },
++        { id: 'speech-b', type: 'speech', text: 'World' },
++      ],
++    } as Scene;
++    mocks.providers.mockResolvedValue(slotConnection());
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    mocks.apiKey.mockReturnValue('legacy-key');
++    mocks.generate
++      .mockRejectedValueOnce(new Error('connection refused'))
++      .mockResolvedValue({ audio: new Uint8Array([1]), format: 'wav' });
++    mocks.persist.mockResolvedValue('/api/classroom-media/stage-a/media/tts-x.wav');
++
++    const summary = await synthesizeSceneNarration({ scene: twoActions, force: false });
++
++    expect(summary.generated).toBe(2);
++    const calls = mocks.generate.mock.calls.map((c) => (c[0] as { providerId: string }).providerId);
++    expect(calls).toEqual(['openai-tts', 'minimax-tts', 'minimax-tts']);
++  });
++
++  it('throws the retryable timeout when every candidate hangs', async () => {
++    const { TTSRequestTimeoutError } = await import('@/lib/audio/tts-providers');
++    mocks.providers.mockResolvedValue(slotConnection());
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    mocks.apiKey.mockReturnValue('legacy-key');
++    mocks.generate.mockRejectedValue(
++      new TTSRequestTimeoutError('openai-tts', 'TTS request timed out after 30000ms'),
++    );
++
++    await expect(
++      synthesizeSceneNarration({ scene: structuredClone(scene), force: false }),
++    ).rejects.toBeInstanceOf(TTSRequestTimeoutError);
++  });
++
++  it('reports unavailable when the assignment lacks its required key', async () => {
++    // A misconfigured assignment is reported as unavailable instead of being
++    // masked by a fallback provider.
++    mocks.providers.mockResolvedValue({ ...slotConnection(), apiKey: undefined });
++    mocks.enabled.mockReturnValue(['openai-tts', 'minimax-tts']);
++    mocks.apiKey.mockReturnValue('legacy-key');
++
++    const summary = await synthesizeSceneNarration({ scene: structuredClone(scene), force: false });
++
++    expect(summary).toMatchObject({ available: false, changed: false, generated: 0 });
++    expect(mocks.generate).not.toHaveBeenCalled();
++  });
+ });
